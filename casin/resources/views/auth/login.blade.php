@@ -66,7 +66,7 @@
                     <input type="checkbox" name="remember" value="1">
                     <span>Ingat saya</span>
                 </label>
-                <a href="{{ route('login') }}#reset" class="forgot-password-link">Lupa Password?</a>
+                <a href="{{ route('password.request') }}" class="forgot-password-link">Lupa Password?</a>
             </div>
         </div>
 

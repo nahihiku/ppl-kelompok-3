@@ -91,4 +91,55 @@ class UiPagesTest extends TestCase
 
         $reportResponse->assertRedirect(route('stations.show', '1'));
     }
+
+    public function test_kendaraanku_page_renders_table_ui_and_supports_adding_and_selecting_vehicles(): void
+    {
+        $this->withoutVite();
+
+        $response = $this->get(route('vehicles.index'));
+        $response->assertStatus(200)
+            ->assertSee('Kendaraan Aktif')
+            ->assertSee('Pilih Kendaraan')
+            ->assertSee('DAFTAR KENDARAANKU')
+            ->assertSee('MEREK KENDARAAN')
+            ->assertSee('MODEL KENDARAAN')
+            ->assertSee('JENIS KENDARAAN')
+            ->assertSee('KAPASITAS BATERAI')
+            ->assertSee('TIPE KONEKTOR')
+            ->assertSee('AKSI')
+            ->assertSee('Tambah Kendaraanku');
+
+        $addResponse = $this->postJson(route('vehicles.store'), [
+            'vehicle_id' => 'ioniq-5',
+        ]);
+
+        $addResponse->assertStatus(201)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('data.user_vehicles.0.brand', 'Hyundai')
+            ->assertJsonPath('data.user_vehicles.0.model', 'Ioniq 5')
+            ->assertJsonPath('data.user_vehicles.0.is_active', true);
+
+        $uvId = $addResponse->json('data.user_vehicles.0.user_vehicle_id');
+
+        $secondAdd = $this->postJson(route('vehicles.store'), [
+            'vehicle_id' => 'air-ev',
+        ]);
+        $secondAdd->assertStatus(201);
+        $secondUvId = $secondAdd->json('data.user_vehicles.1.user_vehicle_id');
+
+        $activateResponse = $this->postJson(route('vehicles.activate', $secondUvId));
+        $activateResponse->assertOk()
+            ->assertJsonPath('data.user_vehicles.1.is_active', true);
+
+        $updateResponse = $this->putJson(route('vehicles.update', $uvId), [
+            'vehicle_id' => 'byd-atto-3',
+        ]);
+        $updateResponse->assertOk()
+            ->assertJsonPath('data.user_vehicles.0.brand', 'BYD')
+            ->assertJsonPath('data.user_vehicles.0.model', 'Atto 3');
+
+        $deleteResponse = $this->deleteJson(route('vehicles.destroy', $uvId));
+        $deleteResponse->assertOk();
+        $this->assertCount(1, $deleteResponse->json('data.user_vehicles'));
+    }
 }

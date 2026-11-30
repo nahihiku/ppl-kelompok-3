@@ -117,4 +117,9 @@ class Station extends Model
     {
         return $this->hasMany(StationReview::class, 'id_stations', 'id_stations');
     }
+
+    public function favorites()
+    {
+        return $this->hasMany(UserFavorite::class, 'id_stations', 'id_stations');
+    }
 }

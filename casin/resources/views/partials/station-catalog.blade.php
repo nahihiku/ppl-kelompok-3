@@ -19,6 +19,8 @@
         'pr' => (int) $s['price_per_kwh'],
         'av' => (int) $s['available_chargers'],
         'tot' => (int) $s['total_chargers'],
+        'r' => round((float) ($s['rating_average'] ?? $s['rating'] ?? 0), 1),
+        'rc' => (int) ($s['reviews_count'] ?? 0),
         'url' => $s['detail_url'] ?? route('stations.show', $s['id']),
         'nav' => $s['direct_nav_url'] ?? '',
         'vc' => ($s['is_valid_coordinate'] ?? true) ? 1 : 0,
@@ -169,6 +171,11 @@
         <span class="found-badge" data-stations-count>{{ $stations->count() }} Ditemukan</span>
     </div>
 
+    <div class="active-filter-banner" hidden data-active-filter-banner>
+        <span data-active-filter-text>Difilter sesuai kendaraan aktif</span>
+        <button type="button" class="active-filter-clear-btn" data-vehicle-reset>Reset Filter</button>
+    </div>
+
     <div class="station-cards-list" data-station-list>
         @forelse ($initialStations as $station)
             <article
@@ -200,6 +207,14 @@
                             <span class="badge-status-dot" aria-hidden="true"></span>
                             {{ $station['status_label'] }}
                         </span>
+                        @if (($station['reviews_count'] ?? 0) > 0)
+                            <span class="badge-rating" title="Rating pengguna {{ number_format((float) ($station['rating_average'] ?? $station['rating']), 1) }} dari 5">
+                                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                                </svg>
+                                <span>{{ number_format((float) ($station['rating_average'] ?? $station['rating']), 1) }} ({{ $station['reviews_count'] }})</span>
+                            </span>
+                        @endif
                     </div>
                     <div class="station-distance-box">
                         <strong data-station-distance>{{ number_format($station['distance_km'], 1, '.', '') }} km</strong>

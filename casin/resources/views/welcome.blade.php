@@ -5,76 +5,35 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#eefbfc">
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="casin-user-id" content="{{ Auth::id() ?? '' }}">
     <title>CasIn.id - Temukan Stasiun Pengisian Daya Terdekat</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="landing-page">
-    <header class="site-header">
-        @include('partials.brand-logo')
-
-        <nav class="desktop-nav-links" aria-label="Navigasi utama">
-            <a href="{{ route('home') }}" class="desktop-nav-link is-active">Home</a>
-            <button type="button" class="desktop-nav-link desktop-nav-btn" data-vehicle-modal-open>Kendaraanku</button>
-            <a href="{{ route('stations.index') }}" class="desktop-nav-link">Daftar Stasiun</a>
-        </nav>
-
-        <div class="header-right-group">
-            <nav class="nav-actions" aria-label="Navigasi akun">
-                @auth
-                    <span class="welcome-user">Hai, {{ Auth::user()->name }}</span>
-                    @if (Auth::user()->isAdmin())
-                        <a class="nav-admin-btn" href="{{ url('/admin') }}" data-admin-dashboard-btn>Dashboard Admin</a>
-                    @endif
-                    <a class="nav-stations-link" href="{{ route('stations.index') }}">Daftar Stasiun</a>
-                    <form method="POST" action="{{ route('logout') }}" class="inline-logout-form">
-                        @csrf
-                        <button class="nav-login-pill" type="submit">Keluar</button>
-                    </form>
-                @else
-                    <a class="nav-login-pill nav-login" href="{{ route('login') }}">Sign In</a>
-                    <a class="nav-join" href="{{ route('register') }}">Sign Up</a>
-                @endauth
-            </nav>
-
-            <button type="button" class="hamburger-btn" aria-label="Buka menu navigasi" aria-expanded="false" data-menu-toggle>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                    <line x1="4" y1="6" x2="20" y2="6"></line>
-                    <line x1="4" y1="12" x2="20" y2="12"></line>
-                    <line x1="4" y1="18" x2="20" y2="18"></line>
-                </svg>
-            </button>
-        </div>
-    </header>
-
-    <nav class="mobile-drawer" hidden data-mobile-drawer aria-label="Menu navigasi mobile">
-        <div class="mobile-drawer-inner">
-            <a href="{{ route('home') }}" class="drawer-link is-active">Home</a>
-            <button type="button" class="drawer-link drawer-btn" data-vehicle-modal-open>
-                Kendaraanku (<span data-active-vehicle-brand>Pilih Kendaraan</span>)
-            </button>
-            <a href="{{ route('stations.index') }}" class="drawer-link">Daftar Stasiun</a>
-            @auth
-                <span class="drawer-user">Masuk sebagai {{ Auth::user()->name }}</span>
-                @if (Auth::user()->isAdmin())
-                    <a href="{{ url('/admin') }}" class="drawer-link drawer-admin-link">Dashboard Admin</a>
-                @endif
-                <form method="POST" action="{{ route('logout') }}">
-                    @csrf
-                    <button type="submit" class="drawer-link drawer-logout">Keluar</button>
-                </form>
-            @else
-                <a href="{{ route('login') }}" class="drawer-link">Sign In</a>
-                <a href="{{ route('register') }}" class="drawer-link">Sign Up</a>
-            @endauth
-        </div>
-    </nav>
+    @include('partials.site-header', ['activeNav' => 'home'])
 
     @if (session('status'))
         <div class="site-status-banner" role="status">
             <span>{{ session('status') }}</span>
         </div>
     @endif
+
+    @php
+        $myVehicles = isset($userVehicles) ? collect($userVehicles) : collect();
+        $activeVehicles = $myVehicles->filter(fn (array $v): bool => ! empty($v['is_active']))->values();
+        if ($activeVehicles->count() === 1) {
+            $firstActive = $activeVehicles->first();
+            $heroBrandLabel = trim(($firstActive['brand'] ?? '').' '.($firstActive['model'] ?? '')) ?: 'Merek Kendaraan';
+            $heroConnectorLabel = 'Konektor '.($firstActive['default_connector_type'] ?? '-');
+        } elseif ($activeVehicles->count() > 1) {
+            $heroBrandLabel = $activeVehicles->count().' Kendaraan Aktif';
+            $heroConnectorLabel = 'Konektor '.$activeVehicles->pluck('default_connector_type')->filter()->unique()->implode(', ');
+        } else {
+            $heroBrandLabel = 'Merek Kendaraan';
+            $heroConnectorLabel = 'Jenis Konektor';
+        }
+    @endphp
 
     <main class="landing-main">
         <section class="figma-hero-section">
@@ -131,8 +90,8 @@
                             </div>
                             <div class="active-vehicle-info">
                                 <p class="active-vehicle-heading">Kendaraan Aktif</p>
-                                <p class="active-vehicle-meta" data-active-vehicle-brand>Merek Kendaraan</p>
-                                <p class="active-vehicle-meta" data-active-vehicle-connector>Jenis Konektor</p>
+                                <p class="active-vehicle-meta" data-active-vehicle-brand>{{ $heroBrandLabel }}</p>
+                                <p class="active-vehicle-meta" data-active-vehicle-connector>{{ $heroConnectorLabel }}</p>
                             </div>
                         </div>
                         <button type="button" class="btn-choose-vehicle" data-vehicle-modal-open>

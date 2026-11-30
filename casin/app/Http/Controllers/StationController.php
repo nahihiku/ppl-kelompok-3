@@ -4,13 +4,18 @@ namespace App\Http\Controllers;
 
 use App\Models\Station;
 use App\Models\StationReport;
-use App\Models\VehicleMaster;
+use App\Models\StationReview;
+use App\Models\User;
+use App\Models\UserFavorite;
+use App\Services\UserVehicleService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\View\View;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class StationController extends Controller
 {
@@ -18,14 +23,23 @@ class StationController extends Controller
 
     public const DEFAULT_LONGITUDE = 106.8456;
 
+    private readonly UserVehicleService $vehicleService;
+
+    public function __construct(?UserVehicleService $vehicleService = null)
+    {
+        $this->vehicleService = $vehicleService ?? new UserVehicleService();
+    }
+
     public function home(Request $request): View
     {
         $stations = $this->filterStations($this->getStationsCatalog(), $request);
         $vehicles = $this->getVehiclesCatalog();
+        $userVehicles = $this->getUserVehicles($request);
 
         return view('welcome', [
             'stations' => $stations,
             'vehicles' => $vehicles,
+            'userVehicles' => $userVehicles,
         ]);
     }
 
@@ -33,11 +47,199 @@ class StationController extends Controller
     {
         $stations = $this->filterStations($this->getStationsCatalog(), $request);
         $vehicles = $this->getVehiclesCatalog();
+        $userVehicles = $this->getUserVehicles($request);
 
         return view('stations.index', [
             'stations' => $stations,
             'vehicles' => $vehicles,
+            'userVehicles' => $userVehicles,
         ]);
+    }
+
+    public function vehicles(Request $request): View|JsonResponse
+    {
+        $vehicles = $this->getVehiclesCatalog();
+        $userVehicles = $this->getUserVehicles($request);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'vehicles' => $vehicles->values()->all(),
+                    'user_vehicles' => $userVehicles->values()->all(),
+                ],
+            ]);
+        }
+
+        return view('vehicles.index', [
+            'vehicles' => $vehicles,
+            'userVehicles' => $userVehicles,
+        ]);
+    }
+
+    public function storeUserVehicle(Request $request): JsonResponse|RedirectResponse
+    {
+        $validated = $request->validate([
+            'vehicle_id' => ['nullable', 'string', 'required_without:vehicle_ids'],
+            'vehicle_ids' => ['nullable', 'array', 'min:1', 'required_without:vehicle_id'],
+            'vehicle_ids.*' => ['string'],
+        ]);
+
+        $ids = ! empty($validated['vehicle_ids'])
+            ? $validated['vehicle_ids']
+            : [$validated['vehicle_id']];
+
+        $user = $this->resolveCurrentUser($request);
+        $result = $this->vehicleService->addVehicles($user, $ids, $request, true, false);
+
+        if ($result['added'] === 0 && $result['skipped'] === 0) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Data kendaraan tidak ditemukan.',
+                ], 422);
+            }
+
+            return redirect()->route('vehicles.index')->with('status', 'Data kendaraan tidak ditemukan.');
+        }
+
+        $userVehicles = $this->getUserVehicles($request);
+        $message = $result['added'] > 1
+            ? "{$result['added']} kendaraan berhasil ditambahkan ke daftar Kendaraanku."
+            : ($result['added'] === 1
+                ? 'Kendaraan berhasil ditambahkan ke daftar Kendaraanku.'
+                : 'Kendaraan yang dipilih sudah terdaftar di daftar Kendaraanku.');
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'data' => [
+                    'added' => $result['added'],
+                    'skipped' => $result['skipped'],
+                    'user_vehicles' => $userVehicles->values()->all(),
+                ],
+            ], 201);
+        }
+
+        return redirect()
+            ->route('vehicles.index')
+            ->with('status', $message);
+    }
+
+    public function updateUserVehicle(Request $request, string $id): JsonResponse|RedirectResponse
+    {
+        $validated = $request->validate([
+            'vehicle_id' => ['required', 'string'],
+        ]);
+
+        $user = $this->resolveCurrentUser($request);
+        $updated = $this->vehicleService->updateVehicle($user, $id, $validated['vehicle_id'], $request);
+
+        if (! $updated) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Data kendaraan tidak ditemukan.',
+                ], 422);
+            }
+
+            return redirect()->route('vehicles.index')->with('status', 'Data kendaraan tidak ditemukan.');
+        }
+
+        $userVehicles = $this->getUserVehicles($request);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Data kendaraan pada daftar Kendaraanku berhasil diperbarui.',
+                'data' => [
+                    'user_vehicles' => $userVehicles->values()->all(),
+                ],
+            ]);
+        }
+
+        return redirect()
+            ->route('vehicles.index')
+            ->with('status', 'Data kendaraan pada daftar Kendaraanku berhasil diperbarui.');
+    }
+
+    public function destroyUserVehicle(Request $request, string $id): JsonResponse|RedirectResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        $this->vehicleService->deleteVehicle($user, $id, $request);
+
+        $userVehicles = $this->getUserVehicles($request);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Kendaraan berhasil dihapus dari daftar Kendaraanku.',
+                'data' => [
+                    'user_vehicles' => $userVehicles->values()->all(),
+                ],
+            ]);
+        }
+
+        return redirect()
+            ->route('vehicles.index')
+            ->with('status', 'Kendaraan berhasil dihapus dari daftar Kendaraanku.');
+    }
+
+    public function activateUserVehicle(Request $request, string $id): JsonResponse|RedirectResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        $this->vehicleService->setSingleActiveVehicle($user, $id, $request);
+
+        $userVehicles = $this->getUserVehicles($request);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $id === 'reset'
+                    ? 'Filter kendaraan aktif direset.'
+                    : 'Kendaraan aktif berhasil diperbarui.',
+                'data' => [
+                    'user_vehicles' => $userVehicles->values()->all(),
+                ],
+            ]);
+        }
+
+        return redirect()
+            ->back()
+            ->with('status', 'Kendaraan aktif berhasil diperbarui.');
+    }
+
+    public function syncActiveUserVehicles(Request $request): JsonResponse|RedirectResponse
+    {
+        $validated = $request->validate([
+            'active_vehicle_ids' => ['nullable', 'array'],
+            'active_vehicle_ids.*' => ['string'],
+        ]);
+
+        $user = $this->resolveCurrentUser($request);
+        $this->vehicleService->syncActiveVehicles($user, $validated['active_vehicle_ids'] ?? [], $request);
+
+        $userVehicles = $this->getUserVehicles($request);
+        $activeCount = $userVehicles->where('is_active', true)->count();
+
+        $message = $activeCount > 0
+            ? "{$activeCount} kendaraan aktif berhasil diterapkan."
+            : 'Filter kendaraan aktif direset.';
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'data' => [
+                    'user_vehicles' => $userVehicles->values()->all(),
+                ],
+            ]);
+        }
+
+        return redirect()
+            ->back()
+            ->with('status', $message);
     }
 
     public function apiIndex(Request $request): JsonResponse
@@ -66,20 +268,30 @@ class StationController extends Controller
         ]);
     }
 
-    public function show(string $id): View
+    public function show(Request $request, string $id): View
     {
+        $user = $this->resolveCurrentUser($request);
+
         try {
             if (Schema::hasTable('stations') && Station::query()->exists()) {
                 $relations = ['connectors'];
                 if (Schema::hasTable('station_reviews')) {
                     $relations[] = 'reviews.user';
                 }
+                if (Schema::hasTable('station_reports')) {
+                    $relations[] = 'reports';
+                }
 
                 $targetModel = Station::with($relations)->find($id)
                     ?? Station::with($relations)->orderBy('id_stations')->first();
 
                 if ($targetModel) {
-                    $station = $this->formatStationDetail($targetModel);
+                    $station = $this->formatStationDetail($targetModel, $user);
+                    $isFavorited = $user && Schema::hasTable('user_favorites')
+                        ? UserFavorite::where('id_user', $user->id_user)
+                            ->where('id_stations', $targetModel->id_stations)
+                            ->exists()
+                        : false;
                     $targetLat = (float) $station['latitude'];
                     $targetLng = (float) $station['longitude'];
 
@@ -115,6 +327,7 @@ class StationController extends Controller
                     return view('stations.show', [
                         'station' => $station,
                         'allStations' => $nearbyStations,
+                        'isFavorited' => $isFavorited,
                     ]);
                 }
             }
@@ -128,6 +341,356 @@ class StationController extends Controller
         return view('stations.show', [
             'station' => $station,
             'allStations' => $defaults,
+            'isFavorited' => false,
+        ]);
+    }
+
+    public function storeReview(Request $request, string $id): JsonResponse|RedirectResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! $user) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Silakan masuk terlebih dahulu untuk memberikan rating dan ulasan.',
+                    'redirect' => route('login'),
+                ], 401);
+            }
+
+            return redirect()->route('login')->with('status', 'Silakan masuk terlebih dahulu untuk memberikan rating dan ulasan.');
+        }
+
+        $validated = $request->validate([
+            'rating' => ['required', 'integer', 'min:1', 'max:5'],
+            'comment' => ['nullable', 'string', 'max:1000'],
+        ], [
+            'rating.required' => 'Pilih jumlah bintang rating terlebih dahulu (1 sampai 5).',
+            'rating.integer' => 'Nilai rating harus berupa angka bulat 1 sampai 5.',
+            'rating.min' => 'Rating minimal 1 bintang.',
+            'rating.max' => 'Rating maksimal 5 bintang.',
+            'comment.max' => 'Ulasan maksimal 1000 karakter.',
+        ]);
+
+        if (! Schema::hasTable('stations') || ! Schema::hasTable('station_reviews')) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Layanan ulasan belum siap.'], 503);
+            }
+
+            return redirect()->route('stations.show', $id)->with('status', 'Layanan ulasan belum siap.');
+        }
+
+        $station = Station::find($id);
+        if (! $station) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Stasiun tidak ditemukan.'], 404);
+            }
+
+            return redirect()->route('stations.index')->with('status', 'Stasiun tidak ditemukan.');
+        }
+
+        $review = StationReview::create([
+            'id_stations' => $station->id_stations,
+            'id_user' => $user->id_user,
+            'rating' => (int) $validated['rating'],
+            'comment' => trim((string) ($validated['comment'] ?? '')),
+        ]);
+
+        $station->load('reviews.user');
+        $detail = $this->formatStationDetail($station, $user);
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => 'Rating dan ulasan Anda berhasil disimpan.',
+                'data' => [
+                    'review' => [
+                        'id' => $review->id_station_review,
+                        'user' => $user->name,
+                        'rating' => (int) $review->rating,
+                        'comment' => $review->comment,
+                        'time' => $review->created_at?->diffForHumans() ?? 'Baru saja',
+                        'is_owner' => true,
+                    ],
+                    'rating' => $detail['rating'],
+                    'rating_average' => $detail['rating_average'],
+                    'reviews_count' => $detail['reviews_count'],
+                    'reviews' => $detail['reviews'],
+                ],
+            ], 201);
+        }
+
+        return redirect()
+            ->to(route('stations.show', $station->id_stations).'#tab-ulasan')
+            ->with('active_tab', 'tab-ulasan')
+            ->with('status', 'Terima kasih! Rating dan ulasan Anda berhasil ditambahkan.');
+    }
+
+    public function updateReview(Request $request, string $id, int $reviewId): JsonResponse|RedirectResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! $user) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Silakan masuk terlebih dahulu.'], 401);
+            }
+
+            return redirect()->route('login');
+        }
+
+        $validated = $request->validate([
+            'rating' => ['required', 'integer', 'min:1', 'max:5'],
+            'comment' => ['nullable', 'string', 'max:1000'],
+        ]);
+
+        $review = StationReview::where('id_station_review', $reviewId)
+            ->where('id_stations', $id)
+            ->first();
+
+        if (! $review) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Ulasan tidak ditemukan.'], 404);
+            }
+
+            return redirect()->to(route('stations.show', $id).'#tab-ulasan')->with('active_tab', 'tab-ulasan');
+        }
+
+        if ((int) $review->id_user !== (int) $user->id_user && ! $user->isAdmin()) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Anda tidak memiliki izin mengubah ulasan ini.'], 403);
+            }
+
+            abort(403);
+        }
+
+        $review->update([
+            'rating' => (int) $validated['rating'],
+            'comment' => trim((string) ($validated['comment'] ?? '')),
+        ]);
+
+        if ($request->expectsJson()) {
+            $station = Station::with('reviews.user')->find($id);
+            $detail = $station ? $this->formatStationDetail($station, $user) : null;
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Ulasan berhasil diperbarui.',
+                'data' => [
+                    'rating' => $detail['rating'] ?? (int) $review->rating,
+                    'rating_average' => $detail['rating_average'] ?? (float) $review->rating,
+                    'reviews_count' => $detail['reviews_count'] ?? 1,
+                    'reviews' => $detail['reviews'] ?? [],
+                ],
+            ]);
+        }
+
+        return redirect()
+            ->to(route('stations.show', $id).'#tab-ulasan')
+            ->with('active_tab', 'tab-ulasan')
+            ->with('status', 'Rating dan ulasan Anda berhasil diperbarui.');
+    }
+
+    public function destroyReview(Request $request, string $id, int $reviewId): JsonResponse|RedirectResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! $user) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Silakan masuk terlebih dahulu.'], 401);
+            }
+
+            return redirect()->route('login');
+        }
+
+        $review = StationReview::where('id_station_review', $reviewId)
+            ->where('id_stations', $id)
+            ->first();
+
+        if (! $review) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Ulasan tidak ditemukan.'], 404);
+            }
+
+            return redirect()->back();
+        }
+
+        if ((int) $review->id_user !== (int) $user->id_user && ! $user->isAdmin()) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Anda tidak memiliki izin menghapus ulasan ini.'], 403);
+            }
+
+            abort(403);
+        }
+
+        $review->delete();
+
+        if ($request->expectsJson()) {
+            $station = Station::with('reviews.user')->find($id);
+            $detail = $station ? $this->formatStationDetail($station, $user) : null;
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Ulasan berhasil dihapus.',
+                'data' => [
+                    'rating' => $detail['rating'] ?? 0,
+                    'rating_average' => $detail['rating_average'] ?? 0.0,
+                    'reviews_count' => $detail['reviews_count'] ?? 0,
+                    'reviews' => $detail['reviews'] ?? [],
+                ],
+            ]);
+        }
+
+        if (str_contains((string) url()->previous(), '/profil')) {
+            return redirect()
+                ->to(route('profile.index').'#ulasan')
+                ->with('status', 'Ulasan berhasil dihapus.');
+        }
+
+        return redirect()
+            ->to(route('stations.show', $id).'#tab-ulasan')
+            ->with('active_tab', 'tab-ulasan')
+            ->with('status', 'Ulasan berhasil dihapus.');
+    }
+
+    public function toggleFavorite(Request $request, string $id): JsonResponse|RedirectResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! $user) {
+            if ($request->expectsJson()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Silakan masuk ke akun Anda untuk menyimpan stasiun favorit.',
+                    'redirect' => route('login'),
+                ], 401);
+            }
+
+            return redirect()->route('login')->with('status', 'Silakan masuk ke akun Anda untuk menyimpan stasiun favorit.');
+        }
+
+        if (! Schema::hasTable('stations') || ! Schema::hasTable('user_favorites')) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Fitur favorit belum tersedia.'], 503);
+            }
+
+            return redirect()->back();
+        }
+
+        $station = Station::find($id);
+        if (! $station) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Stasiun tidak ditemukan.'], 404);
+            }
+
+            return redirect()->route('stations.index');
+        }
+
+        $existing = UserFavorite::where('id_user', $user->id_user)
+            ->where('id_stations', $station->id_stations)
+            ->first();
+
+        if ($existing) {
+            $existing->delete();
+            $isFavorited = false;
+            $message = 'Stasiun dihapus dari daftar favorit Anda.';
+        } else {
+            UserFavorite::create([
+                'id_user' => $user->id_user,
+                'id_stations' => $station->id_stations,
+            ]);
+            $isFavorited = true;
+            $message = 'Stasiun berhasil disimpan ke daftar favorit di Profil Anda.';
+        }
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'success' => true,
+                'message' => $message,
+                'data' => [
+                    'station_id' => (string) $station->id_stations,
+                    'is_favorited' => $isFavorited,
+                ],
+            ]);
+        }
+
+        return redirect()->back()->with('status', $message);
+    }
+
+    public function apiShow(Request $request, string $id): JsonResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! Schema::hasTable('stations') || ! Station::query()->exists()) {
+            return response()->json(['success' => false, 'message' => 'Stasiun tidak ditemukan.'], 404);
+        }
+
+        $relations = ['connectors'];
+        if (Schema::hasTable('station_reviews')) {
+            $relations[] = 'reviews.user';
+        }
+        if (Schema::hasTable('station_reports')) {
+            $relations[] = 'reports';
+        }
+
+        $station = Station::with($relations)->find($id);
+        if (! $station) {
+            return response()->json(['success' => false, 'message' => 'Stasiun tidak ditemukan.'], 404);
+        }
+
+        $detail = $this->formatStationDetail($station, $user);
+        $detail['is_favorited'] = $user && Schema::hasTable('user_favorites')
+            ? UserFavorite::where('id_user', $user->id_user)
+                ->where('id_stations', $station->id_stations)
+                ->exists()
+            : false;
+
+        return response()->json([
+            'success' => true,
+            'data' => $detail,
+        ]);
+    }
+
+    public function apiReviews(Request $request, string $id): JsonResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! Schema::hasTable('stations') || ! Schema::hasTable('station_reviews')) {
+            return response()->json(['success' => true, 'data' => ['rating_average' => 0.0, 'reviews_count' => 0, 'reviews' => []]]);
+        }
+
+        $station = Station::with('reviews.user')->find($id);
+        if (! $station) {
+            return response()->json(['success' => false, 'message' => 'Stasiun tidak ditemukan.'], 404);
+        }
+
+        $detail = $this->formatStationDetail($station, $user);
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'rating' => $detail['rating'],
+                'rating_average' => $detail['rating_average'],
+                'reviews_count' => $detail['reviews_count'],
+                'reviews' => $detail['reviews'],
+            ],
+        ]);
+    }
+
+    public function apiUserFavorites(Request $request): JsonResponse
+    {
+        $user = $this->resolveCurrentUser($request);
+        if (! $user) {
+            return response()->json(['success' => false, 'message' => 'Tidak terautentikasi.'], 401);
+        }
+
+        $favorites = UserFavorite::with(['station.connectors'])
+            ->where('id_user', $user->id_user)
+            ->latest('id_user_favorites')
+            ->get()
+            ->filter(fn (UserFavorite $fav): bool => $fav->station !== null)
+            ->map(fn (UserFavorite $fav, int $idx): array => $this->formatStationListItem($fav->station, $idx))
+            ->values()
+            ->all();
+
+        return response()->json([
+            'success' => true,
+            'data' => [
+                'favorites' => $favorites,
+            ],
         ]);
     }
 
@@ -259,82 +822,48 @@ class StationController extends Controller
         });
     }
 
-    private function getVehiclesCatalog(): Collection
+    private function resolveCurrentUser(Request $request): ?User
     {
-        $defaults = collect([
-            [
-                'id' => 'ioniq-5',
-                'category' => 'Mobil Listrik',
-                'brand' => 'Hyundai',
-                'model' => 'Ioniq 5',
-                'default_connector_type' => 'CCS2',
-                'battery_capacity_kwh' => 72.6,
-            ],
-            [
-                'id' => 'air-ev',
-                'category' => 'Mobil Listrik',
-                'brand' => 'Wuling',
-                'model' => 'Air EV Long Range',
-                'default_connector_type' => 'AC Type 2',
-                'battery_capacity_kwh' => 26.7,
-            ],
-            [
-                'id' => 'byd-seal',
-                'category' => 'Mobil Listrik',
-                'brand' => 'BYD',
-                'model' => 'Seal Performance',
-                'default_connector_type' => 'CCS2',
-                'battery_capacity_kwh' => 82.5,
-            ],
-            [
-                'id' => 'kona-ev',
-                'category' => 'Mobil Listrik',
-                'brand' => 'Hyundai',
-                'model' => 'Kona Electric',
-                'default_connector_type' => 'CCS2',
-                'battery_capacity_kwh' => 66.0,
-            ],
-            [
-                'id' => 'chery-omoda-e5',
-                'category' => 'Mobil Listrik',
-                'brand' => 'Chery',
-                'model' => 'Omoda E5',
-                'default_connector_type' => 'CCS2',
-                'battery_capacity_kwh' => 61.0,
-            ],
-            [
-                'id' => 'alva-one',
-                'category' => 'Motor Listrik',
-                'brand' => 'Alva',
-                'model' => 'Alva One',
-                'default_connector_type' => 'AC Type 2',
-                'battery_capacity_kwh' => 2.7,
-            ],
-        ]);
-
-        try {
-            if (Schema::hasTable('vehicle_masters') && VehicleMaster::count() > 0) {
-                return VehicleMaster::all()->map(fn (VehicleMaster $v) => [
-                    'id' => (string) $v->id_vehicle_masters,
-                    'category' => $v->category,
-                    'brand' => $v->brand,
-                    'model' => $v->model,
-                    'default_connector_type' => $v->default_connector_type,
-                    'battery_capacity_kwh' => (float) $v->battery_capacity_kwh,
-                ]);
-            }
-        } catch (\Throwable) {
-            // Fallback ke katalog standar jika tabel belum siap
+        $user = Auth::user();
+        if ($user instanceof User) {
+            return $user;
         }
 
-        return $defaults;
+        $bearer = $request->bearerToken();
+        if ($bearer && Schema::hasTable('personal_access_tokens')) {
+            try {
+                $accessToken = PersonalAccessToken::findToken($bearer);
+                if ($accessToken?->tokenable instanceof User) {
+                    return $accessToken->tokenable;
+                }
+            } catch (\Throwable) {
+                // Abaikan jika token tidak valid
+            }
+        }
+
+        return null;
+    }
+
+    private function getUserVehicles(Request $request): Collection
+    {
+        return $this->vehicleService->getUserVehicles($this->resolveCurrentUser($request), $request);
+    }
+
+    private function getVehiclesCatalog(): Collection
+    {
+        return $this->vehicleService->getMasterCatalog();
     }
 
     private function getStationsCatalog(): Collection
     {
         try {
             if (Schema::hasTable('stations') && Station::query()->exists()) {
-                return Station::with('connectors')
+                $query = Station::with('connectors');
+                if (Schema::hasTable('station_reviews')) {
+                    $query->withCount('reviews')->withAvg('reviews', 'rating');
+                }
+
+                return $query
                     ->get()
                     ->map(fn (Station $station, int $idx): array => $this->formatStationListItem($station, $idx));
             }
@@ -391,6 +920,11 @@ class StationController extends Controller
             ? Station::haversineDistanceKm(self::DEFAULT_LATITUDE, self::DEFAULT_LONGITUDE, $lat, $lng)
             : round(1.2 + ($idx * 0.8), 1);
 
+        $reviewsCount = (int) ($station->reviews_count ?? ($station->relationLoaded('reviews') ? $station->reviews->count() : 0));
+        $avgRatingFloat = $reviewsCount > 0
+            ? round((float) ($station->reviews_avg_rating ?? ($station->relationLoaded('reviews') ? $station->reviews->avg('rating') : 0)), 1)
+            : 0.0;
+
         $id = (string) $station->id_stations;
 
         return [
@@ -420,6 +954,9 @@ class StationController extends Controller
             'current_type' => $currentType,
             'available_chargers' => $available,
             'total_chargers' => $total,
+            'rating' => (int) round($avgRatingFloat),
+            'rating_average' => $avgRatingFloat,
+            'reviews_count' => $reviewsCount,
             'is_valid_coordinate' => $isValidCoords,
             'direct_nav_url' => $isValidCoords
                 ? sprintf('https://www.google.com/maps/dir/?api=1&destination=%s,%s', $lat, $lng)
@@ -434,7 +971,7 @@ class StationController extends Controller
      *
      * @return array<string, mixed>
      */
-    private function formatStationDetail(Station $station): array
+    private function formatStationDetail(Station $station, ?User $currentUser = null): array
     {
         $base = $this->formatStationListItem($station);
         unset($base['_from_db']);
@@ -475,62 +1012,53 @@ class StationController extends Controller
         };
 
         $dbReviews = $station->relationLoaded('reviews') ? $station->reviews : collect();
-        $reviews = $dbReviews->isNotEmpty()
-            ? $dbReviews->sortByDesc('id_station_review')->map(fn ($rev) => [
+        $reviews = $dbReviews
+            ->sortByDesc('id_station_review')
+            ->map(fn (StationReview $rev): array => [
+                'id' => (int) $rev->id_station_review,
                 'user' => $rev->user?->name ?? 'Pengendara EV',
                 'rating' => (int) $rev->rating,
                 'time' => $rev->created_at ? $rev->created_at->diffForHumans() : 'Baru saja',
                 'comment' => $rev->comment ?? '',
-            ])->values()->all()
-            : match (true) {
-                $isImported => [],
-                str_contains($station->name, 'Rest Area') => [
-                    [
-                        'user' => 'Bambang Sudiro',
-                        'rating' => 5,
-                        'time' => '3 jam yang lalu',
-                        'comment' => 'Sangat membantu saat perjalanan tol. Pengisian DC Ultra Fast bekerja optimal dan fasilitas rest area sangat lengkap.',
-                    ],
-                    [
-                        'user' => 'Hendra Wijaya',
-                        'rating' => 4,
-                        'time' => 'Kemarin',
-                        'comment' => 'Konektor langsung terkoneksi, antrean tertib dan kanopi peneduh sangat nyaman saat hujan deras.',
-                    ],
-                ],
-                str_contains($station->name, 'Mall') || $station->operator_type === 'commercial' => [
-                    [
-                        'user' => 'Siti Rahmawati',
-                        'rating' => 5,
-                        'time' => '1 hari yang lalu',
-                        'comment' => 'Lokasi parkir EV sangat mudah ditemukan di basement. Ditinggal belanja dan makan di mal, baterai mobil sudah penuh.',
-                    ],
-                    [
-                        'user' => 'Kevin Sanjaya',
-                        'rating' => 5,
-                        'time' => '3 hari yang lalu',
-                        'comment' => 'Dispenser bersih, colokan kokoh, dan kecepatan pengisian stabil dari 20% ke 80% dalam 40 menit.',
-                    ],
-                ],
-                default => [
-                    [
-                        'user' => 'Rizky Pratama',
-                        'rating' => 5,
-                        'time' => '2 jam yang lalu',
-                        'comment' => 'Area parkir luas, atap peneduh kokoh, dan konektor berfungsi lancar tanpa kendala.',
-                    ],
-                    [
-                        'user' => 'Nadia S.',
-                        'rating' => 4,
-                        'time' => 'Kemarin',
-                        'comment' => 'Lokasi strategis, penerangan malam terang benderang, serta petugas keamanan sigap membantu.',
-                    ],
-                ],
-            };
+                'is_owner' => $currentUser !== null && (int) $rev->id_user === (int) $currentUser->id_user,
+            ])
+            ->values()
+            ->all();
 
-        $avgRating = $dbReviews->isNotEmpty()
-            ? (int) round($dbReviews->avg('rating'))
-            : ($isImported ? 0 : 4);
+        $reviewsCount = count($reviews);
+        $avgRatingFloat = $reviewsCount > 0 ? round((float) $dbReviews->avg('rating'), 1) : 0.0;
+        $avgRating = $reviewsCount > 0 ? (int) round($avgRatingFloat) : 0;
+
+        $dbReports = $station->relationLoaded('reports') ? $station->reports : collect();
+        $recentReports = $dbReports
+            ->sortByDesc('id_station_report')
+            ->take(5)
+            ->map(function (StationReport $rep): array {
+                $statusLabel = match ($rep->status) {
+                    'rusak' => 'Kendala Teknis',
+                    'antre' => 'Antrean Padat',
+                    default => 'Tersedia (Normal)',
+                };
+                $statusTone = match ($rep->status) {
+                    'rusak' => 'technical_issue',
+                    'antre' => 'busy',
+                    default => 'normal',
+                };
+                $timeObj = $rep->reported_at ?? $rep->created_at;
+
+                return [
+                    'id' => (int) $rep->id_station_report,
+                    'status_label' => $statusLabel,
+                    'status_tone' => $statusTone,
+                    'connector_type' => $rep->connector_type,
+                    'power_kw' => (float) $rep->power_kw,
+                    'notes' => $rep->notes ?: 'Laporan status kondisi unit pengisian daya.',
+                    'reported_time' => $timeObj ? $timeObj->diffForHumans() : 'Baru saja',
+                    'reported_at_formatted' => $timeObj ? $timeObj->format('d M Y, H:i') : '-',
+                ];
+            })
+            ->values()
+            ->all();
 
         $chargingBoxes = $connectors->isNotEmpty()
             ? $connectors->map(fn ($item) => [
@@ -568,8 +1096,11 @@ class StationController extends Controller
 
         return array_merge($base, [
             'rating' => $avgRating,
+            'rating_average' => $avgRatingFloat,
+            'reviews_count' => $reviewsCount,
             'charging_boxes' => $chargingBoxes,
             'reviews' => $reviews,
+            'recent_reports' => $recentReports,
             'facilities' => $facilities,
         ]);
     }
@@ -945,6 +1476,11 @@ class StationController extends Controller
             ? sprintf('https://www.google.com/maps/dir/?api=1&destination=%s,%s', $station['latitude'], $station['longitude'])
             : null;
         $station['detail_url'] = route('stations.show', $station['id']);
+        $station['reviews_count'] = count($station['reviews'] ?? []);
+        $station['rating_average'] = $station['reviews_count'] > 0
+            ? round((float) collect($station['reviews'])->avg('rating'), 1)
+            : (float) ($station['rating'] ?? 0);
+        $station['recent_reports'] = $station['recent_reports'] ?? [];
 
         return $station;
     }

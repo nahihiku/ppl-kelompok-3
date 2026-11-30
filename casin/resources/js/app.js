@@ -7,9 +7,43 @@ import {
 } from './map';
 
 const ACTIVE_VEHICLE_KEY = 'casin.active_vehicle';
+const MY_VEHICLES_KEY = 'casin.my_vehicles';
 const FAVORITES_KEY = 'casin.favorite_stations';
+const AUTH_SCOPE_KEY = 'casin.auth_user_id';
 const STATION_PAGE_SIZE = 30;
 let overviewMapInstance = null;
+
+function getCurrentAuthUserId() {
+    return document.querySelector('meta[name="casin-user-id"]')?.getAttribute('content')?.trim() || '';
+}
+
+function clearVehicleAndFavCache() {
+    try {
+        localStorage.removeItem(ACTIVE_VEHICLE_KEY);
+        localStorage.removeItem(MY_VEHICLES_KEY);
+        localStorage.removeItem(FAVORITES_KEY);
+        localStorage.removeItem(AUTH_SCOPE_KEY);
+    } catch {
+        // Abaikan jika penyimpanan lokal tidak tersedia
+    }
+}
+
+function enforceAuthStorageIsolation() {
+    const authUserId = getCurrentAuthUserId();
+    try {
+        const storedUserId = localStorage.getItem(AUTH_SCOPE_KEY) || '';
+        if (authUserId !== '' && storedUserId !== authUserId) {
+            localStorage.removeItem(ACTIVE_VEHICLE_KEY);
+            localStorage.removeItem(MY_VEHICLES_KEY);
+            localStorage.removeItem(FAVORITES_KEY);
+            localStorage.setItem(AUTH_SCOPE_KEY, authUserId);
+        } else if (authUserId === '' && storedUserId !== '') {
+            clearVehicleAndFavCache();
+        }
+    } catch {
+        // Abaikan
+    }
+}
 
 const catalogState = {
     initialized: false,
@@ -31,13 +65,25 @@ function escapeHtml(value) {
 function readActiveVehicle() {
     try {
         const parsed = JSON.parse(localStorage.getItem(ACTIVE_VEHICLE_KEY) || 'null');
-        if (parsed && parsed.brand && parsed.connector) {
+        if (parsed && (parsed.brand || (Array.isArray(parsed.connectors) && parsed.connectors.length > 0))) {
             return parsed;
         }
     } catch {
         // Abaikan jika penyimpanan lokal tidak tersedia
     }
     return null;
+}
+
+function getActiveConnectorTokens() {
+    const active = readActiveVehicle();
+    if (!active) return [];
+    if (Array.isArray(active.connectors) && active.connectors.length > 0) {
+        return active.connectors
+            .map((c) => String(c || '').trim().toLowerCase())
+            .filter(Boolean);
+    }
+    const single = String(active.connector || '').trim().toLowerCase();
+    return single ? [single] : [];
 }
 
 function initStationsCatalogState() {
@@ -133,6 +179,18 @@ function buildStationCardHtml(station) {
     const tariffHtml = price > 0
         ? `<strong>Rp ${Math.round(price)}</strong><span>/kWh</span>`
         : '<strong>Belum diketahui</strong>';
+    const reviewsCount = Number(station.rc ?? 0);
+    const ratingAverage = Number(station.r ?? 0);
+    const ratingBadgeHtml = reviewsCount > 0
+        ? `
+            <span class="badge-rating" title="Rating pengguna ${ratingAverage.toFixed(1)} dari 5">
+                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                </svg>
+                <span>${ratingAverage.toFixed(1)} (${reviewsCount})</span>
+            </span>
+        `
+        : '';
 
     return `
         <article
@@ -164,6 +222,7 @@ function buildStationCardHtml(station) {
                         <span class="badge-status-dot" aria-hidden="true"></span>
                         ${statusLabel}
                     </span>
+                    ${ratingBadgeHtml}
                 </div>
                 <div class="station-distance-box">
                     <strong data-station-distance>${distanceKm} km</strong>
@@ -278,7 +337,18 @@ function applyClientStationFilters(shouldFitMap = false, resetPagination = true)
     const selectOperator = (operatorSelect?.value || '').trim().toLowerCase();
     const selectStatus = (statusSelect?.value || '').trim().toLowerCase();
     const activeVehicle = readActiveVehicle();
-    const vehicleConnector = (activeVehicle?.connector || '').trim().toLowerCase();
+    const activeConnectors = getActiveConnectorTokens();
+
+    const filterBanner = document.querySelector('[data-active-filter-banner]');
+    const filterBannerText = document.querySelector('[data-active-filter-text]');
+    if (filterBanner && filterBannerText) {
+        if (activeConnectors.length > 0 && activeVehicle) {
+            filterBannerText.textContent = `Difilter untuk kendaraan aktif: ${activeVehicle.brand} (${activeVehicle.connector})`;
+            filterBanner.removeAttribute('hidden');
+        } else {
+            filterBanner.setAttribute('hidden', '');
+        }
+    }
 
     catalogState.filtered = catalogState.all.filter((station) => {
         if (query !== '') {
@@ -288,7 +358,7 @@ function applyClientStationFilters(shouldFitMap = false, resetPagination = true)
             }
         }
 
-        if (vehicleConnector !== '' && !matchesConnectorToken(station, vehicleConnector)) {
+        if (activeConnectors.length > 0 && !activeConnectors.some((token) => matchesConnectorToken(station, token))) {
             return false;
         }
 
@@ -568,9 +638,8 @@ function updateHeaderAuth(user, token) {
     }
 
     actions.innerHTML = `
-        <span class="welcome-user">Hai, ${user.name || user.email}</span>
+        <a href="/profil" class="welcome-user welcome-user-link" title="Buka Profil Saya">Hai, ${escapeHtml(user.name || user.email)}</a>
         ${adminButtonHtml}
-        <a class="nav-stations-link" href="/stasiun">Daftar Stasiun</a>
         <button class="nav-login-pill" type="button" data-client-logout>Keluar</button>
     `;
 
@@ -591,6 +660,7 @@ function updateHeaderAuth(user, token) {
         } finally {
             localStorage.removeItem(AUTH_TOKEN_KEY);
             localStorage.removeItem(AUTH_USER_KEY);
+            clearVehicleAndFavCache();
             window.location.assign('/login');
         }
     });
@@ -607,6 +677,7 @@ function initClientAuthState() {
         logoutForm.addEventListener('submit', () => {
             localStorage.removeItem(AUTH_TOKEN_KEY);
             localStorage.removeItem(AUTH_USER_KEY);
+            clearVehicleAndFavCache();
         });
     });
 
@@ -719,79 +790,750 @@ function initFilterAndSearch() {
     });
 }
 
+function formatBatteryKwh(value) {
+    const num = Number(value ?? 0);
+    if (!Number.isFinite(num)) {
+        return '0,0';
+    }
+    return num.toFixed(1).replace('.', ',');
+}
+
+function readMasterVehiclesCatalog() {
+    const el = document.getElementById('casin-master-vehicles');
+    if (!el) return [];
+    try {
+        const parsed = JSON.parse(el.textContent || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function readServerUserVehicles() {
+    const el = document.getElementById('casin-user-vehicles');
+    if (!el) return [];
+    try {
+        const parsed = JSON.parse(el.textContent || '[]');
+        return Array.isArray(parsed) ? parsed : [];
+    } catch {
+        return [];
+    }
+}
+
+function readMyVehicles() {
+    enforceAuthStorageIsolation();
+    const isAuthenticated = getCurrentAuthUserId() !== '';
+    const hasServerNode = Boolean(document.getElementById('casin-user-vehicles'));
+    const serverList = readServerUserVehicles();
+
+    if (isAuthenticated || (hasServerNode && serverList.length > 0)) {
+        try {
+            localStorage.setItem(MY_VEHICLES_KEY, JSON.stringify(serverList));
+        } catch {
+            // Abaikan
+        }
+        return serverList;
+    }
+
+    try {
+        const parsed = JSON.parse(localStorage.getItem(MY_VEHICLES_KEY) || '[]');
+        if (Array.isArray(parsed)) {
+            return parsed;
+        }
+    } catch {
+        // Abaikan
+    }
+    return [];
+}
+
+function saveMyVehicles(list) {
+    const normalized = Array.isArray(list) ? list : [];
+    const scriptEl = document.getElementById('casin-user-vehicles');
+    if (scriptEl) {
+        scriptEl.textContent = JSON.stringify(normalized);
+    }
+    try {
+        localStorage.setItem(MY_VEHICLES_KEY, JSON.stringify(normalized));
+    } catch {
+        // Abaikan
+    }
+}
+
+function toActiveVehicleState(activeItems) {
+    const items = Array.isArray(activeItems) ? activeItems.filter(Boolean) : [];
+    if (items.length === 0) {
+        return null;
+    }
+
+    const connectors = Array.from(
+        new Set(items.map((uv) => String(uv.default_connector_type || '').trim()).filter(Boolean))
+    );
+
+    if (items.length === 1) {
+        const uv = items[0];
+        return {
+            count: 1,
+            user_vehicle_ids: [String(uv.user_vehicle_id || '')],
+            user_vehicle_id: String(uv.user_vehicle_id || ''),
+            vehicle_id: String(uv.vehicle_id || ''),
+            brand: `${uv.brand || ''} ${uv.model || ''}`.trim(),
+            brand_only: String(uv.brand || ''),
+            model_only: String(uv.model || ''),
+            connector: connectors[0] || '',
+            connectors,
+            category: String(uv.category || ''),
+            battery_capacity_kwh: Number(uv.battery_capacity_kwh ?? 0),
+        };
+    }
+
+    const names = items.map((uv) => `${uv.brand || ''} ${uv.model || ''}`.trim()).filter(Boolean);
+    return {
+        count: items.length,
+        user_vehicle_ids: items.map((uv) => String(uv.user_vehicle_id || '')),
+        user_vehicle_id: String(items[0].user_vehicle_id || ''),
+        brand: `${items.length} Kendaraan Aktif`,
+        brand_only: `${items.length} Kendaraan Aktif`,
+        model_only: names.join(', '),
+        connector: connectors.join(', '),
+        connectors,
+    };
+}
+
+function saveActiveVehicle(vehicleObj) {
+    try {
+        if (vehicleObj) {
+            localStorage.setItem(ACTIVE_VEHICLE_KEY, JSON.stringify(vehicleObj));
+        } else {
+            localStorage.removeItem(ACTIVE_VEHICLE_KEY);
+        }
+    } catch {
+        // Abaikan
+    }
+}
+
+async function sendVehicleRequest(url, method = 'POST', payload = null) {
+    const headers = {
+        'Accept': 'application/json',
+        'Content-Type': 'application/json',
+        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+    };
+    const token = localStorage.getItem(AUTH_TOKEN_KEY);
+    if (token) {
+        headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    try {
+        const response = await fetch(url, {
+            method,
+            headers,
+            body: payload ? JSON.stringify(payload) : undefined,
+            credentials: 'same-origin',
+        });
+        if (response.ok) {
+            return await response.json();
+        }
+    } catch {
+        // Fallback ke penyimpanan lokal jika jaringan mengalami gangguan
+    }
+    return null;
+}
+
 function initVehicleSelector() {
     const modal = document.querySelector('[data-vehicle-modal]');
     const openBtns = document.querySelectorAll('[data-vehicle-modal-open]');
     const closeBtn = document.querySelector('[data-vehicle-modal-close]');
-    const resetBtn = document.querySelector('[data-vehicle-reset]');
-    const options = document.querySelectorAll('[data-vehicle-option]');
+    const resetBtns = document.querySelectorAll('[data-vehicle-reset]');
+    const applyModalBtn = document.querySelector('[data-vehicle-apply]');
+    const optionsContainer = document.querySelector('[data-user-vehicle-options]');
     const brandEls = document.querySelectorAll('[data-active-vehicle-brand]');
     const connectorEls = document.querySelectorAll('[data-active-vehicle-connector]');
+    const isKendaraankuPage = document.body.hasAttribute('data-kendaraanku-page');
 
-    const applyVehicle = (vehicle, shouldFitMap = false) => {
+    const addModal = document.querySelector('[data-add-vehicle-modal]');
+    const addOpenBtns = document.querySelectorAll('[data-add-vehicle-open]');
+    const addCloseBtn = document.querySelector('[data-add-vehicle-close]');
+    const addForm = document.querySelector('[data-add-vehicle-form]');
+    const addModalTitle = document.querySelector('[data-add-vehicle-modal-title]');
+    const addSubmitBtn = document.querySelector('[data-add-vehicle-submit]');
+    const editIdInput = document.querySelector('[data-edit-user-vehicle-id]');
+    const singleWrap = document.querySelector('[data-add-vehicle-single-wrap]');
+    const multiWrap = document.querySelector('[data-add-vehicle-multi-wrap]');
+    const masterSelect = document.querySelector('[data-master-vehicle-select]');
+    const multiSearchInput = document.querySelector('[data-add-multi-search]');
+    const multiCountEl = document.querySelector('[data-add-multi-count]');
+    const addErrorEl = document.querySelector('[data-add-vehicle-error]');
+
+    const detailModal = document.querySelector('[data-detail-vehicle-modal]');
+    const detailCloseBtn = document.querySelector('[data-detail-vehicle-close]');
+    const detailSetActiveBtn = document.querySelector('[data-detail-set-active]');
+
+    const masterVehicles = readMasterVehiclesCatalog();
+    const isAuthenticated = getCurrentAuthUserId() !== '';
+    let myVehicles = readMyVehicles();
+
+    const syncActiveFromMyVehicles = () => {
+        if (myVehicles.length === 0) {
+            saveActiveVehicle(null);
+            return null;
+        }
+        const activeRows = myVehicles.filter((item) => Boolean(item.is_active));
+        if (activeRows.length > 0) {
+            const activeObj = toActiveVehicleState(activeRows);
+            saveActiveVehicle(activeObj);
+            return activeObj;
+        }
+        if (!isAuthenticated) {
+            const saved = readActiveVehicle();
+            if (saved) {
+                const matched = myVehicles.find(
+                    (item) =>
+                        String(item.user_vehicle_id) === String(saved.user_vehicle_id || '')
+                        || `${item.brand} ${item.model}`.trim() === saved.brand
+                );
+                if (matched) {
+                    matched.is_active = true;
+                    saveMyVehicles(myVehicles);
+                    const activeObj = toActiveVehicleState([matched]);
+                    saveActiveVehicle(activeObj);
+                    return activeObj;
+                }
+            }
+        }
+        saveActiveVehicle(null);
+        return null;
+    };
+
+    const applyVehicle = (vehicleState, shouldFitMap = false) => {
         brandEls.forEach((el) => {
-            el.textContent = vehicle ? vehicle.brand : 'Merek Kendaraan';
-        });
-        connectorEls.forEach((el) => {
-            el.textContent = vehicle ? `Konektor ${vehicle.connector}` : 'Jenis Konektor';
+            if (el.hasAttribute('data-active-vehicle-brand-only')) {
+                el.textContent = vehicleState
+                    ? (vehicleState.brand_only || vehicleState.brand)
+                    : 'Belum dipilih';
+            } else {
+                el.textContent = vehicleState ? vehicleState.brand : 'Merek Kendaraan';
+            }
         });
 
-        options.forEach((opt) => {
-            opt.classList.toggle('is-selected', Boolean(vehicle && opt.dataset.vehicleBrand === vehicle.brand));
+        connectorEls.forEach((el) => {
+            if (el.hasAttribute('data-active-vehicle-model-only')) {
+                el.textContent = vehicleState
+                    ? (vehicleState.model_only || vehicleState.brand)
+                    : 'Tambahkan atau pilih kendaraan';
+            } else {
+                el.textContent = vehicleState && vehicleState.connector
+                    ? `Konektor ${vehicleState.connector}`
+                    : 'Jenis Konektor';
+            }
+        });
+
+        const selectedIds = new Set(vehicleState?.user_vehicle_ids || []);
+        document.querySelectorAll('[data-vehicle-option]').forEach((opt) => {
+            const uvId = String(opt.dataset.userVehicleId || '');
+            const isMatch = selectedIds.has(uvId);
+            opt.classList.toggle('is-selected', isMatch);
+            const checkbox = opt.querySelector('[data-vehicle-checkbox]');
+            if (checkbox) {
+                checkbox.checked = isMatch;
+            }
         });
 
         applyClientStationFilters(shouldFitMap);
     };
 
-    const saved = readActiveVehicle();
-    if (saved) {
-        applyVehicle(saved, false);
-    }
+    const updateMultiAddCount = () => {
+        if (!multiCountEl || !addForm) return;
+        const count = addForm.querySelectorAll('[data-add-vehicle-checkbox]:checked').length;
+        multiCountEl.textContent = `${count} dipilih`;
+    };
 
-    if (!modal) {
-        return;
-    }
+    const openAddVehicleModal = (editItem = null) => {
+        if (!addModal) {
+            window.location.assign(isAuthenticated ? '/profil#kendaraan' : '/kendaraanku');
+            return;
+        }
+        if (modal) {
+            modal.setAttribute('hidden', '');
+        }
+        if (addErrorEl) {
+            addErrorEl.textContent = '';
+            addErrorEl.setAttribute('hidden', '');
+        }
+
+        if (editItem) {
+            if (editIdInput) editIdInput.value = String(editItem.user_vehicle_id || '');
+            if (addModalTitle) addModalTitle.textContent = 'Ubah Kendaraanku';
+            if (addSubmitBtn) addSubmitBtn.textContent = 'Simpan';
+            if (singleWrap) singleWrap.removeAttribute('hidden');
+            if (multiWrap) multiWrap.setAttribute('hidden', '');
+            if (masterSelect) {
+                masterSelect.required = true;
+                masterSelect.value = String(editItem.vehicle_id || '');
+            }
+        } else {
+            if (editIdInput) editIdInput.value = '';
+            if (addModalTitle) addModalTitle.textContent = 'Tambah Kendaraanku';
+            if (addSubmitBtn) addSubmitBtn.textContent = 'Tambah';
+            if (singleWrap) singleWrap.setAttribute('hidden', '');
+            if (multiWrap) multiWrap.removeAttribute('hidden');
+            if (masterSelect) {
+                masterSelect.required = false;
+                masterSelect.value = '';
+            }
+            addForm?.querySelectorAll('[data-add-vehicle-checkbox]').forEach((cb) => {
+                cb.checked = false;
+            });
+            if (multiSearchInput) {
+                multiSearchInput.value = '';
+                addForm?.querySelectorAll('[data-add-multi-item]').forEach((item) => {
+                    item.removeAttribute('hidden');
+                });
+            }
+            updateMultiAddCount();
+        }
+        addModal.removeAttribute('hidden');
+    };
+
+    const openDetailVehicleModal = (item) => {
+        if (!detailModal || !item) return;
+        const brandEl = detailModal.querySelector('[data-detail-brand]');
+        const modelEl = detailModal.querySelector('[data-detail-model]');
+        const catEl = detailModal.querySelector('[data-detail-category]');
+        const batEl = detailModal.querySelector('[data-detail-battery]');
+        const connEl = detailModal.querySelector('[data-detail-connector]');
+
+        if (brandEl) brandEl.textContent = item.brand || '-';
+        if (modelEl) modelEl.textContent = item.model || '-';
+        if (catEl) catEl.textContent = item.category || '-';
+        if (batEl) batEl.textContent = `${formatBatteryKwh(item.battery_capacity_kwh)} kWh`;
+        if (connEl) connEl.textContent = item.default_connector_type || '-';
+        if (detailSetActiveBtn) {
+            detailSetActiveBtn.dataset.targetUserVehicleId = String(item.user_vehicle_id || '');
+        }
+
+        detailModal.removeAttribute('hidden');
+    };
+
+    const renderModalVehicleOptions = () => {
+        if (!optionsContainer) return;
+
+        if (myVehicles.length === 0) {
+            if (applyModalBtn) applyModalBtn.setAttribute('hidden', '');
+            optionsContainer.innerHTML = isAuthenticated
+                ? `
+                    <div class="empty-user-vehicles-box" data-user-vehicle-empty>
+                        <p>Anda belum menambahkan kendaraan ke akun Profil Anda. Pilih 1 atau lebih kendaraan sekarang untuk menyaring stasiun otomatis.</p>
+                        <div class="empty-vehicle-cta-group">
+                            <a href="/profil#kendaraan" class="btn-gradient-pill">Pilih Mobil di Profil</a>
+                            <button type="button" class="btn-outline-pill" data-open-add-from-active-modal>
+                                Tambah Cepat
+                            </button>
+                        </div>
+                    </div>
+                `
+                : `
+                    <div class="empty-user-vehicles-box" data-user-vehicle-empty>
+                        <p>Masuk ke akun Anda untuk memilih dan menyimpan kendaraan di Profil, atau tambahkan kendaraan sementara pada sesi ini.</p>
+                        <div class="empty-vehicle-cta-group">
+                            <a href="/login" class="btn-gradient-pill">Masuk Akun</a>
+                            <button type="button" class="btn-outline-pill" data-open-add-from-active-modal>
+                                Tambah Kendaraanku
+                            </button>
+                        </div>
+                    </div>
+                `;
+            optionsContainer.querySelector('[data-open-add-from-active-modal]')?.addEventListener('click', () => {
+                openAddVehicleModal(null);
+            });
+            return;
+        }
+
+        if (applyModalBtn) applyModalBtn.removeAttribute('hidden');
+
+        optionsContainer.innerHTML = myVehicles.map((uv) => {
+            const fullBrand = `${uv.brand || ''} ${uv.model || ''}`.trim();
+            const isSelected = Boolean(uv.is_active);
+            return `
+                <label
+                    class="vehicle-option-item ${isSelected ? 'is-selected' : ''}"
+                    data-vehicle-option
+                    data-user-vehicle-id="${escapeHtml(uv.user_vehicle_id)}"
+                    data-vehicle-id="${escapeHtml(uv.vehicle_id)}"
+                    data-vehicle-brand="${escapeHtml(fullBrand)}"
+                    data-vehicle-brand-only="${escapeHtml(uv.brand)}"
+                    data-vehicle-model-only="${escapeHtml(uv.model)}"
+                    data-vehicle-connector="${escapeHtml(uv.default_connector_type)}"
+                    data-vehicle-category="${escapeHtml(uv.category)}"
+                    data-vehicle-battery="${escapeHtml(uv.battery_capacity_kwh)}"
+                >
+                    <input
+                        type="checkbox"
+                        class="vehicle-option-checkbox"
+                        value="${escapeHtml(uv.user_vehicle_id)}"
+                        data-vehicle-checkbox
+                        ${isSelected ? 'checked' : ''}
+                    >
+                    <span class="vehicle-option-icon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                            <path d="M5 11L6.5 6.5C6.8 5.6 7.6 5 8.6 5H15.4C16.4 5 17.2 5.6 17.5 6.5L19 11M3 16V12.5C3 11.7 3.7 11 4.5 11H19.5C20.3 11 21 11.7 21 12.5V16C21 16.6 20.6 17 20 17H19V18.5C19 19.1 18.6 19.5 18 19.5H17C16.4 19.5 16 19.1 16 18.5V17H8V18.5C8 19.1 7.6 19.5 7 19.5H6C5.4 19.5 5 19.1 5 18.5V17H4C3.4 17 3 16.6 3 16Z" stroke-linecap="round" stroke-linejoin="round"/>
+                            <circle cx="7" cy="14" r="1" fill="currentColor"/>
+                            <circle cx="17" cy="14" r="1" fill="currentColor"/>
+                        </svg>
+                    </span>
+                    <span class="vehicle-option-body">
+                        <strong>${escapeHtml(fullBrand)}</strong>
+                        <span>${escapeHtml(uv.category)} &middot; Konektor ${escapeHtml(uv.default_connector_type)} &middot; ${escapeHtml(formatBatteryKwh(uv.battery_capacity_kwh))} kWh</span>
+                    </span>
+                    <span class="vehicle-option-badge">${escapeHtml(uv.default_connector_type)}</span>
+                </label>
+            `;
+        }).join('');
+
+        optionsContainer.querySelectorAll('[data-vehicle-checkbox]').forEach((cb) => {
+            cb.addEventListener('change', () => {
+                cb.closest('[data-vehicle-option]')?.classList.toggle('is-selected', cb.checked);
+            });
+        });
+    };
+
+    const renderMyVehiclesTable = () => {
+        const tbody = document.querySelector('[data-my-vehicles-tbody]');
+        if (!tbody) return;
+
+        if (myVehicles.length === 0) {
+            tbody.innerHTML = `
+                <tr data-my-vehicles-empty-row>
+                    <td colspan="7" class="kendaraanku-empty-cell">
+                        Belum ada kendaraan di daftar Kendaraanku. Klik tombol tambah (+) di kanan bawah untuk menambahkan kendaraan.
+                    </td>
+                </tr>
+            `;
+            return;
+        }
+
+        tbody.innerHTML = myVehicles.map((uv, idx) => {
+            const isMotor = String(uv.category || '').toLowerCase().includes('motor');
+            const activeBadge = uv.is_active ? '<span class="vehicle-active-tag">Aktif</span>' : '';
+            return `
+                <tr
+                    data-my-vehicle-row
+                    data-user-vehicle-id="${escapeHtml(uv.user_vehicle_id)}"
+                    data-vehicle-id="${escapeHtml(uv.vehicle_id)}"
+                    data-brand="${escapeHtml(uv.brand)}"
+                    data-model="${escapeHtml(uv.model)}"
+                    data-category="${escapeHtml(uv.category)}"
+                    data-battery="${escapeHtml(uv.battery_capacity_kwh)}"
+                    data-connector="${escapeHtml(uv.default_connector_type)}"
+                    data-is-active="${uv.is_active ? '1' : '0'}"
+                >
+                    <td class="col-no">${idx + 1}</td>
+                    <td>${escapeHtml(uv.brand)} ${activeBadge}</td>
+                    <td>${escapeHtml(uv.model)}</td>
+                    <td>
+                        <span class="vehicle-type-badge ${isMotor ? 'is-motor' : 'is-mobil'}">
+                            <span class="vehicle-type-dot" aria-hidden="true"></span>
+                            <span>${escapeHtml(uv.category)}</span>
+                        </span>
+                    </td>
+                    <td>${escapeHtml(formatBatteryKwh(uv.battery_capacity_kwh))} kWh</td>
+                    <td>${escapeHtml(uv.default_connector_type)}</td>
+                    <td>
+                        <div class="vehicle-table-actions">
+                            <button
+                                type="button"
+                                class="vehicle-action-btn is-view"
+                                title="Lihat Detail / Jadikan Aktif"
+                                aria-label="Lihat detail ${escapeHtml(uv.brand)} ${escapeHtml(uv.model)}"
+                                data-vehicle-view="${escapeHtml(uv.user_vehicle_id)}"
+                            >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="M1.5 12S5.5 5 12 5s10.5 7 10.5 7-4 7-10.5 7S1.5 12 1.5 12Z" stroke-linecap="round" stroke-linejoin="round"/>
+                                    <circle cx="12" cy="12" r="3"/>
+                                </svg>
+                            </button>
+                            <button
+                                type="button"
+                                class="vehicle-action-btn is-edit"
+                                title="Ubah Kendaraan"
+                                aria-label="Ubah ${escapeHtml(uv.brand)} ${escapeHtml(uv.model)}"
+                                data-vehicle-edit="${escapeHtml(uv.user_vehicle_id)}"
+                            >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" stroke-linecap="round" stroke-linejoin="round"/>
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z" stroke-linecap="round" stroke-linejoin="round"/>
+                                </svg>
+                            </button>
+                            <button
+                                type="button"
+                                class="vehicle-action-btn is-delete"
+                                title="Hapus Kendaraan"
+                                aria-label="Hapus ${escapeHtml(uv.brand)} ${escapeHtml(uv.model)}"
+                                data-vehicle-delete="${escapeHtml(uv.user_vehicle_id)}"
+                            >
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <polyline points="3 6 5 6 21 6" stroke-linecap="round" stroke-linejoin="round"/>
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" stroke-linecap="round" stroke-linejoin="round"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+
+        tbody.querySelectorAll('[data-vehicle-view]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const id = btn.dataset.vehicleView;
+                const item = myVehicles.find((v) => String(v.user_vehicle_id) === String(id));
+                if (item) openDetailVehicleModal(item);
+            });
+        });
+
+        tbody.querySelectorAll('[data-vehicle-edit]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const id = btn.dataset.vehicleEdit;
+                const item = myVehicles.find((v) => String(v.user_vehicle_id) === String(id));
+                if (item) openAddVehicleModal(item);
+            });
+        });
+
+        tbody.querySelectorAll('[data-vehicle-delete]').forEach((btn) => {
+            btn.addEventListener('click', async () => {
+                const id = btn.dataset.vehicleDelete;
+                const removed = myVehicles.find((v) => String(v.user_vehicle_id) === String(id));
+                myVehicles = myVehicles.filter((v) => String(v.user_vehicle_id) !== String(id));
+
+                const stillActive = myVehicles.some((v) => Boolean(v.is_active));
+                if (removed?.is_active && !stillActive && myVehicles.length > 0) {
+                    myVehicles[0].is_active = true;
+                }
+
+                const result = await sendVehicleRequest(`/kendaraanku/${encodeURIComponent(id)}`, 'DELETE');
+                if (result?.data?.user_vehicles) {
+                    myVehicles = result.data.user_vehicles;
+                }
+
+                saveMyVehicles(myVehicles);
+                const nextActive = syncActiveFromMyVehicles();
+                applyVehicle(nextActive, false);
+                renderMyVehiclesTable();
+                renderModalVehicleOptions();
+            });
+        });
+    };
+
+    const initialActive = syncActiveFromMyVehicles();
+    applyVehicle(initialActive, false);
+    renderMyVehiclesTable();
+    renderModalVehicleOptions();
 
     openBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
-            modal.removeAttribute('hidden');
+            renderModalVehicleOptions();
+            modal?.removeAttribute('hidden');
         });
     });
 
     closeBtn?.addEventListener('click', () => {
-        modal.setAttribute('hidden', '');
+        modal?.setAttribute('hidden', '');
     });
 
-    modal.addEventListener('click', (event) => {
+    modal?.addEventListener('click', (event) => {
         if (event.target === modal) {
             modal.setAttribute('hidden', '');
         }
     });
 
-    options.forEach((opt) => {
-        opt.addEventListener('click', () => {
-            const selected = {
-                brand: opt.dataset.vehicleBrand,
-                connector: opt.dataset.vehicleConnector,
-            };
-            try {
-                localStorage.setItem(ACTIVE_VEHICLE_KEY, JSON.stringify(selected));
-            } catch {
-                // Abaikan jika gagal menyimpan
-            }
-            applyVehicle(selected, true);
-            modal.setAttribute('hidden', '');
+    applyModalBtn?.addEventListener('click', async () => {
+        const checkedIds = Array.from(
+            optionsContainer?.querySelectorAll('[data-vehicle-checkbox]:checked') || []
+        ).map((cb) => String(cb.value));
+
+        myVehicles = myVehicles.map((item) => ({
+            ...item,
+            is_active: checkedIds.includes(String(item.user_vehicle_id)),
+        }));
+        saveMyVehicles(myVehicles);
+
+        const activeObj = syncActiveFromMyVehicles();
+        applyVehicle(activeObj, true);
+        renderMyVehiclesTable();
+        modal?.setAttribute('hidden', '');
+
+        await sendVehicleRequest('/kendaraanku/active-selection', 'POST', {
+            active_vehicle_ids: checkedIds,
         });
     });
 
-    resetBtn?.addEventListener('click', () => {
-        try {
-            localStorage.removeItem(ACTIVE_VEHICLE_KEY);
-        } catch {
-            // Abaikan
+    resetBtns.forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            myVehicles = myVehicles.map((item) => ({ ...item, is_active: false }));
+            saveMyVehicles(myVehicles);
+            saveActiveVehicle(null);
+            applyVehicle(null, true);
+            renderModalVehicleOptions();
+            renderMyVehiclesTable();
+            modal?.setAttribute('hidden', '');
+            await sendVehicleRequest('/kendaraanku/reset/active', 'POST');
+        });
+    });
+
+    addOpenBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            openAddVehicleModal(null);
+        });
+    });
+
+    addCloseBtn?.addEventListener('click', () => {
+        addModal?.setAttribute('hidden', '');
+    });
+
+    addModal?.addEventListener('click', (event) => {
+        if (event.target === addModal) {
+            addModal.setAttribute('hidden', '');
         }
-        applyVehicle(null, true);
-        modal.setAttribute('hidden', '');
+    });
+
+    multiSearchInput?.addEventListener('input', () => {
+        const q = multiSearchInput.value.trim().toLowerCase();
+        addForm?.querySelectorAll('[data-add-multi-item]').forEach((item) => {
+            const haystack = item.dataset.search || '';
+            if (q === '' || haystack.includes(q)) {
+                item.removeAttribute('hidden');
+            } else {
+                item.setAttribute('hidden', '');
+            }
+        });
+    });
+
+    addForm?.querySelectorAll('[data-add-vehicle-checkbox]').forEach((cb) => {
+        cb.addEventListener('change', updateMultiAddCount);
+    });
+
+    detailCloseBtn?.addEventListener('click', () => {
+        detailModal?.setAttribute('hidden', '');
+    });
+
+    detailModal?.addEventListener('click', (event) => {
+        if (event.target === detailModal) {
+            detailModal.setAttribute('hidden', '');
+        }
+    });
+
+    detailSetActiveBtn?.addEventListener('click', async () => {
+        const targetId = detailSetActiveBtn.dataset.targetUserVehicleId;
+        if (!targetId) return;
+        myVehicles = myVehicles.map((item) => ({
+            ...item,
+            is_active: String(item.user_vehicle_id) === String(targetId),
+        }));
+        saveMyVehicles(myVehicles);
+        const activeObj = syncActiveFromMyVehicles();
+        applyVehicle(activeObj, true);
+        renderMyVehiclesTable();
+        renderModalVehicleOptions();
+        detailModal?.setAttribute('hidden', '');
+        await sendVehicleRequest(`/kendaraanku/${encodeURIComponent(targetId)}/active`, 'POST');
+    });
+
+    addForm?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (addErrorEl) {
+            addErrorEl.textContent = '';
+            addErrorEl.setAttribute('hidden', '');
+        }
+
+        const editId = editIdInput?.value || '';
+
+        if (editId) {
+            const selectedId = masterSelect?.value || '';
+            if (!selectedId) return;
+
+            const selectedOption = masterSelect?.selectedOptions?.[0];
+            const masterItem = masterVehicles.find((m) => String(m.id) === String(selectedId)) || {
+                id: selectedId,
+                brand: selectedOption?.dataset.brand || '',
+                model: selectedOption?.dataset.model || '',
+                category: selectedOption?.dataset.category || 'Mobil Listrik',
+                default_connector_type: selectedOption?.dataset.connector || 'CCS2',
+                battery_capacity_kwh: Number(selectedOption?.dataset.battery || 0),
+            };
+
+            if (addSubmitBtn) addSubmitBtn.disabled = true;
+            try {
+                const res = await sendVehicleRequest(`/kendaraanku/${encodeURIComponent(editId)}`, 'PUT', {
+                    vehicle_id: selectedId,
+                });
+                if (res?.data?.user_vehicles && res.data.user_vehicles.length > 0) {
+                    myVehicles = res.data.user_vehicles;
+                } else {
+                    myVehicles = myVehicles.map((item) => {
+                        if (String(item.user_vehicle_id) === String(editId)) {
+                            return {
+                                ...item,
+                                vehicle_id: String(masterItem.id),
+                                brand: masterItem.brand,
+                                model: masterItem.model,
+                                category: masterItem.category,
+                                default_connector_type: masterItem.default_connector_type,
+                                battery_capacity_kwh: Number(masterItem.battery_capacity_kwh),
+                            };
+                        }
+                        return item;
+                    });
+                }
+            } finally {
+                if (addSubmitBtn) addSubmitBtn.disabled = false;
+            }
+        } else {
+            const checkedBoxes = Array.from(addForm.querySelectorAll('[data-add-vehicle-checkbox]:checked'));
+            const selectedIds = checkedBoxes.map((cb) => String(cb.value)).filter(Boolean);
+
+            if (selectedIds.length === 0) {
+                if (addErrorEl) {
+                    addErrorEl.textContent = 'Pilih minimal 1 kendaraan dari daftar.';
+                    addErrorEl.removeAttribute('hidden');
+                }
+                return;
+            }
+
+            if (addSubmitBtn) addSubmitBtn.disabled = true;
+            try {
+                const res = await sendVehicleRequest('/kendaraanku', 'POST', {
+                    vehicle_ids: selectedIds,
+                });
+                if (res?.data?.user_vehicles && res.data.user_vehicles.length > 0) {
+                    myVehicles = res.data.user_vehicles;
+                } else {
+                    let hasActive = myVehicles.some((v) => Boolean(v.is_active));
+                    checkedBoxes.forEach((cb, index) => {
+                        const id = String(cb.value);
+                        if (myVehicles.some((v) => String(v.vehicle_id) === id)) {
+                            return;
+                        }
+                        myVehicles.push({
+                            user_vehicle_id: `local-${Date.now()}-${myVehicles.length + 1}-${index}`,
+                            vehicle_id: id,
+                            brand: cb.dataset.brand || '',
+                            model: cb.dataset.model || '',
+                            category: cb.dataset.category || 'Mobil Listrik',
+                            default_connector_type: cb.dataset.connector || 'CCS2',
+                            battery_capacity_kwh: Number(cb.dataset.battery || 0),
+                            is_active: !hasActive,
+                        });
+                        hasActive = true;
+                    });
+                }
+            } finally {
+                if (addSubmitBtn) addSubmitBtn.disabled = false;
+            }
+        }
+
+        saveMyVehicles(myVehicles);
+        const nextActive = syncActiveFromMyVehicles();
+        applyVehicle(nextActive, !isKendaraankuPage);
+        renderMyVehiclesTable();
+        renderModalVehicleOptions();
+        addModal?.setAttribute('hidden', '');
     });
 }
 
@@ -818,57 +1560,148 @@ function initDetailInteractions() {
     const tabs = document.querySelectorAll('[data-tab-target]');
     const panels = document.querySelectorAll('[data-tab-panel]');
 
+    const activateTab = (targetId) => {
+        if (!targetId) return;
+        tabs.forEach((t) => {
+            const active = t.dataset.tabTarget === targetId;
+            t.classList.toggle('is-active', active);
+            t.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        panels.forEach((panel) => {
+            if (panel.id === targetId) {
+                panel.removeAttribute('hidden');
+            } else {
+                panel.setAttribute('hidden', '');
+            }
+        });
+    };
+
     tabs.forEach((tab) => {
         tab.addEventListener('click', () => {
-            const targetId = tab.dataset.tabTarget;
-            tabs.forEach((t) => {
-                const active = t === tab;
-                t.classList.toggle('is-active', active);
-                t.setAttribute('aria-selected', active ? 'true' : 'false');
-            });
-            panels.forEach((panel) => {
-                if (panel.id === targetId) {
-                    panel.removeAttribute('hidden');
-                } else {
-                    panel.setAttribute('hidden', '');
-                }
-            });
+            activateTab(tab.dataset.tabTarget);
         });
     });
 
-    const favBtn = document.querySelector('[data-favorite-toggle]');
-    if (favBtn) {
-        const stationId = favBtn.dataset.favoriteToggle;
-        const readFavs = () => {
-            try {
-                return JSON.parse(localStorage.getItem(FAVORITES_KEY) || '[]');
-            } catch {
-                return [];
+    if (window.location.hash === '#tab-ulasan' || window.location.hash === '#tab-fasilitas' || window.location.hash === '#tab-kotak') {
+        activateTab(window.location.hash.slice(1));
+    }
+
+    document.querySelector('[data-open-review-tab]')?.addEventListener('click', () => {
+        activateTab('tab-ulasan');
+        document.getElementById('tab-ulasan')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    const starPicker = document.querySelector('[data-star-picker]');
+    if (starPicker) {
+        const items = Array.from(starPicker.querySelectorAll('[data-star-value]'));
+        const labelEl = starPicker.querySelector('[data-star-picker-label]');
+
+        const syncStars = (value) => {
+            items.forEach((item) => {
+                const starVal = Number(item.dataset.starValue || 0);
+                item.classList.toggle('is-lit', starVal <= value);
+            });
+            if (labelEl) {
+                labelEl.textContent = `${value} / 5 Bintang`;
             }
         };
+
+        const checkedRadio = starPicker.querySelector('input[type="radio"]:checked');
+        syncStars(Number(checkedRadio?.value || 5));
+
+        items.forEach((item) => {
+            const radio = item.querySelector('input[type="radio"]');
+            const starVal = Number(item.dataset.starValue || 0);
+            radio?.addEventListener('change', () => syncStars(starVal));
+            item.addEventListener('mouseenter', () => syncStars(starVal));
+        });
+
+        starPicker.addEventListener('mouseleave', () => {
+            const current = starPicker.querySelector('input[type="radio"]:checked');
+            syncStars(Number(current?.value || 5));
+        });
+    }
+
+    document.querySelectorAll('[data-toggle-review-edit]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const id = btn.dataset.toggleReviewEdit;
+            const form = document.querySelector(`[data-review-edit-form="${id}"]`);
+            if (form) {
+                form.toggleAttribute('hidden');
+            }
+        });
+    });
+
+    document.querySelectorAll('[data-cancel-review-edit]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const id = btn.dataset.cancelReviewEdit;
+            const form = document.querySelector(`[data-review-edit-form="${id}"]`);
+            if (form) {
+                form.setAttribute('hidden', '');
+            }
+        });
+    });
+
+    const shareFeedback = document.querySelector('[data-share-feedback]');
+    const favBtn = document.querySelector('[data-favorite-toggle]');
+    if (favBtn) {
+        const favoriteUrl = favBtn.dataset.favoriteUrl || '';
+        const isAuthenticated = favBtn.dataset.isAuthenticated === '1';
         const renderFav = (isFav) => {
             favBtn.classList.toggle('is-favorited', isFav);
             favBtn.setAttribute('aria-pressed', isFav ? 'true' : 'false');
         };
 
-        renderFav(readFavs().includes(stationId));
+        renderFav(favBtn.dataset.isFavorited === '1');
 
-        favBtn.addEventListener('click', () => {
-            const current = readFavs();
-            const next = current.includes(stationId)
-                ? current.filter((id) => id !== stationId)
-                : [...current, stationId];
-            try {
-                localStorage.setItem(FAVORITES_KEY, JSON.stringify(next));
-            } catch {
-                // Abaikan
+        favBtn.addEventListener('click', async () => {
+            if (!isAuthenticated || !favoriteUrl) {
+                if (shareFeedback) {
+                    shareFeedback.innerHTML = 'Silakan <a href="/login">Sign In</a> untuk menyimpan stasiun favorit ke Profil Anda.';
+                    shareFeedback.removeAttribute('hidden');
+                }
+                return;
             }
-            renderFav(next.includes(stationId));
+
+            favBtn.disabled = true;
+            try {
+                const headers = {
+                    'Accept': 'application/json',
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || '',
+                };
+                const token = localStorage.getItem(AUTH_TOKEN_KEY);
+                if (token) {
+                    headers['Authorization'] = `Bearer ${token}`;
+                }
+
+                const response = await fetch(favoriteUrl, {
+                    method: 'POST',
+                    headers,
+                    credentials: 'same-origin',
+                });
+                const result = await response.json();
+                if (response.ok && result?.success) {
+                    const nextState = Boolean(result?.data?.is_favorited);
+                    favBtn.dataset.isFavorited = nextState ? '1' : '0';
+                    renderFav(nextState);
+                    if (shareFeedback && result.message) {
+                        shareFeedback.textContent = result.message;
+                        shareFeedback.removeAttribute('hidden');
+                    }
+                } else if (response.status === 401 && shareFeedback) {
+                    shareFeedback.innerHTML = 'Silakan <a href="/login">Sign In</a> untuk menyimpan stasiun favorit.';
+                    shareFeedback.removeAttribute('hidden');
+                }
+            } catch {
+                // Abaikan kesalahan jaringan
+            } finally {
+                favBtn.disabled = false;
+            }
         });
     }
 
     const shareBtn = document.querySelector('[data-share-station]');
-    const shareFeedback = document.querySelector('[data-share-feedback]');
     if (shareBtn) {
         shareBtn.addEventListener('click', async () => {
             const shareUrl = window.location.href;
@@ -910,6 +1743,78 @@ function initDetailInteractions() {
     initStationDetailMap();
 }
 
+function initProfilePage() {
+    if (!document.body.hasAttribute('data-profile-page')) {
+        return;
+    }
+
+    const searchInput = document.querySelector('[data-profile-vehicle-search]');
+    const catBtns = document.querySelectorAll('[data-profile-cat-filter]');
+    const items = Array.from(document.querySelectorAll('[data-profile-catalog-item]'));
+    const countBadge = document.querySelector('[data-profile-selected-count]');
+    const addForm = document.querySelector('[data-profile-add-form]');
+    let activeCategory = '';
+
+    const applyCatalogFilters = () => {
+        const query = (searchInput?.value || '').trim().toLowerCase();
+        items.forEach((item) => {
+            const haystack = item.dataset.search || '';
+            const category = item.dataset.category || '';
+            const matchesQuery = query === '' || haystack.includes(query);
+            const matchesCat = activeCategory === '' || category === activeCategory;
+            if (matchesQuery && matchesCat) {
+                item.removeAttribute('hidden');
+            } else {
+                item.setAttribute('hidden', '');
+            }
+        });
+    };
+
+    const syncSelectedCount = () => {
+        const checked = items.filter((item) => item.querySelector('[data-profile-vehicle-checkbox]')?.checked);
+        items.forEach((item) => {
+            const isChecked = Boolean(item.querySelector('[data-profile-vehicle-checkbox]')?.checked);
+            item.classList.toggle('is-checked', isChecked);
+        });
+        if (countBadge) {
+            countBadge.textContent = `${checked.length} dipilih`;
+        }
+    };
+
+    searchInput?.addEventListener('input', applyCatalogFilters);
+
+    catBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            activeCategory = btn.dataset.profileCatFilter || '';
+            catBtns.forEach((b) => b.classList.toggle('is-active', b === btn));
+            applyCatalogFilters();
+        });
+    });
+
+    items.forEach((item) => {
+        item.querySelector('[data-profile-vehicle-checkbox]')?.addEventListener('change', syncSelectedCount);
+    });
+
+    document.querySelectorAll('[data-profile-owned-item]').forEach((card) => {
+        const cb = card.querySelector('input[type="checkbox"]');
+        cb?.addEventListener('change', () => {
+            card.classList.toggle('is-active', cb.checked);
+        });
+    });
+
+    addForm?.addEventListener('submit', (event) => {
+        const checkedCount = addForm.querySelectorAll('[data-profile-vehicle-checkbox]:checked').length;
+        if (checkedCount === 0) {
+            event.preventDefault();
+            if (countBadge) {
+                countBadge.textContent = 'Pilih minimal 1 kendaraan';
+            }
+        }
+    });
+
+    syncSelectedCount();
+}
+
 initStationsCatalogState();
 initLocationWidget();
 initPasswordToggles();
@@ -929,6 +1834,7 @@ initFilterAndSearch();
 initVehicleSelector();
 initMobileMenu();
 initDetailInteractions();
+initProfilePage();
 
 const locBtn = document.querySelector('[data-location-button]');
 if (locBtn) {

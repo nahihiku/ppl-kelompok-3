@@ -80,6 +80,27 @@ class User extends Authenticatable implements FilamentUser
         return $this->isAdmin();
     }
 
+    public function userVehicles(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(UserVehicle::class, 'id_user', 'id_user');
+    }
+
+    public function reviews(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(StationReview::class, 'id_user', 'id_user');
+    }
+
+    public function favorites(): \Illuminate\Database\Eloquent\Relations\HasMany
+    {
+        return $this->hasMany(UserFavorite::class, 'id_user', 'id_user');
+    }
+
+    public function favoriteStations(): \Illuminate\Database\Eloquent\Relations\BelongsToMany
+    {
+        return $this->belongsToMany(Station::class, 'user_favorites', 'id_user', 'id_stations')
+            ->withTimestamps();
+    }
+
     /**
      * Get the attributes that should be cast.
      *

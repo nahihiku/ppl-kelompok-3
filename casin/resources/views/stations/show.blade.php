@@ -5,11 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#ffffff">
     <meta name="csrf-token" content="{{ csrf_token() }}">
+    <meta name="casin-user-id" content="{{ Auth::id() ?? '' }}">
     <title>{{ $station['name'] }} - CasIn.id</title>
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
 <body class="station-detail-page">
+    @php
+        $activeTab = session('active_tab', 'tab-kotak');
+        $reviewsCount = (int) ($station['reviews_count'] ?? count($station['reviews'] ?? []));
+        $ratingAverage = (float) ($station['rating_average'] ?? $station['rating'] ?? 0);
+        $roundedRating = (int) ($station['rating'] ?? round($ratingAverage));
+        $isFav = (bool) ($isFavorited ?? false);
+        $recentReports = $station['recent_reports'] ?? [];
+    @endphp
+
     <div class="detail-layout">
         <div
             class="detail-map-wrapper"
@@ -50,11 +60,23 @@
                 </svg>
                 <span>Kembali</span>
             </a>
+
+            @auth
+                <a href="{{ route('profile.index') }}" class="map-profile-btn" aria-label="Buka profil akun">
+                    <span>Profil Saya</span>
+                </a>
+            @endauth
         </div>
 
         <main class="detail-sheet">
             @if (session('status'))
                 <div class="notice notice-success" role="status">{{ session('status') }}</div>
+            @endif
+
+            @if ($errors->any())
+                <div class="notice notice-error" role="alert">
+                    {{ $errors->first() }}
+                </div>
             @endif
 
             <div class="detail-top-meta">
@@ -66,18 +88,27 @@
                     </span>
                 </div>
 
-                <div class="detail-stars" aria-label="Rating {{ $station['rating'] }} dari 5 bintang">
-                    @for ($i = 1; $i <= 5; $i++)
-                        @if ($i <= $station['rating'])
-                            <svg class="star-icon is-filled" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                                <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
-                            </svg>
+                <div class="detail-rating-summary">
+                    <div class="detail-stars" aria-label="Rating {{ $roundedRating }} dari 5 bintang">
+                        @for ($i = 1; $i <= 5; $i++)
+                            @if ($i <= $roundedRating)
+                                <svg class="star-icon is-filled" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                                </svg>
+                            @else
+                                <svg class="star-icon is-empty" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                                </svg>
+                            @endif
+                        @endfor
+                    </div>
+                    <span class="detail-rating-count" data-detail-rating-label>
+                        @if ($reviewsCount > 0)
+                            {{ number_format($ratingAverage, 1) }} ({{ $reviewsCount }})
                         @else
-                            <svg class="star-icon is-empty" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-                                <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
-                            </svg>
+                            Belum ada ulasan
                         @endif
-                    @endfor
+                    </span>
                 </div>
             </div>
 
@@ -119,10 +150,13 @@
 
                     <button
                         type="button"
-                        class="btn-circle-gradient"
+                        class="btn-circle-gradient {{ $isFav ? 'is-favorited' : '' }}"
                         aria-label="Simpan ke stasiun favorit"
-                        aria-pressed="false"
+                        aria-pressed="{{ $isFav ? 'true' : 'false' }}"
                         data-favorite-toggle="{{ $station['id'] }}"
+                        data-favorite-url="{{ route('stations.favorite', $station['id']) }}"
+                        data-is-favorited="{{ $isFav ? '1' : '0' }}"
+                        data-is-authenticated="{{ Auth::check() ? '1' : '0' }}"
                     >
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                             <path d="M12 20.5C12 20.5 3.5 15 3.5 8.8C3.5 5.9 5.8 3.5 8.7 3.5C10.4 3.5 11.9 4.3 12 5.5C12.1 4.3 13.6 3.5 15.3 3.5C18.2 3.5 20.5 5.9 20.5 8.8C20.5 15 12 20.5 12 20.5Z" stroke-linecap="round" stroke-linejoin="round"/>
@@ -145,31 +179,43 @@
                     </button>
                 </div>
 
-                <button type="button" class="btn-gradient-pill btn-lapor" data-report-modal-open>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                        <circle cx="12" cy="12" r="9"></circle>
-                        <line x1="12" y1="8" x2="12" y2="12.5" stroke-linecap="round"></line>
-                        <circle cx="12" cy="16" r="1" fill="currentColor" stroke="none"></circle>
-                    </svg>
-                    <span>Lapor</span>
-                </button>
+                <div class="detail-actions-right">
+                    <button type="button" class="btn-outline-pill btn-rate-jump" data-open-review-tab>
+                        Beri Rating
+                    </button>
+                    <button type="button" class="btn-gradient-pill btn-lapor" data-report-modal-open>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9"></circle>
+                            <line x1="12" y1="8" x2="12" y2="12.5" stroke-linecap="round"></line>
+                            <circle cx="12" cy="16" r="1" fill="currentColor" stroke="none"></circle>
+                        </svg>
+                        <span>Lapor</span>
+                    </button>
+                </div>
             </div>
 
             <p class="share-feedback" hidden data-share-feedback role="status"></p>
 
+            @if (! empty($recentReports))
+                <div class="detail-latest-report">
+                    <span class="detail-latest-label">Laporan Kondisi Terakhir ({{ $recentReports[0]['reported_time'] }}):</span>
+                    <span class="detail-latest-note">{{ $recentReports[0]['status_label'] }} - {{ $recentReports[0]['notes'] }}</span>
+                </div>
+            @endif
+
             <div class="detail-tabs" role="tablist" aria-label="Informasi detail stasiun">
-                <button type="button" class="detail-tab is-active" role="tab" aria-selected="true" data-tab-target="tab-kotak">
+                <button type="button" class="detail-tab {{ $activeTab === 'tab-kotak' ? 'is-active' : '' }}" role="tab" aria-selected="{{ $activeTab === 'tab-kotak' ? 'true' : 'false' }}" data-tab-target="tab-kotak">
                     Kotak Pengisian
                 </button>
-                <button type="button" class="detail-tab" role="tab" aria-selected="false" data-tab-target="tab-ulasan">
-                    Ulasan
+                <button type="button" class="detail-tab {{ $activeTab === 'tab-ulasan' ? 'is-active' : '' }}" role="tab" aria-selected="{{ $activeTab === 'tab-ulasan' ? 'true' : 'false' }}" data-tab-target="tab-ulasan">
+                    Ulasan ({{ $reviewsCount }})
                 </button>
-                <button type="button" class="detail-tab" role="tab" aria-selected="false" data-tab-target="tab-fasilitas">
+                <button type="button" class="detail-tab {{ $activeTab === 'tab-fasilitas' ? 'is-active' : '' }}" role="tab" aria-selected="{{ $activeTab === 'tab-fasilitas' ? 'true' : 'false' }}" data-tab-target="tab-fasilitas">
                     Fasilitas Umum
                 </button>
             </div>
 
-            <section id="tab-kotak" class="detail-tab-panel" role="tabpanel" data-tab-panel>
+            <section id="tab-kotak" class="detail-tab-panel" role="tabpanel" @if($activeTab !== 'tab-kotak') hidden @endif data-tab-panel>
                 <div class="connector-summary-pill">
                     {{ $station['available_chargers'] }}/{{ $station['total_chargers'] }} Konektor Tersedia
                 </div>
@@ -218,21 +264,138 @@
                 </div>
             </section>
 
-            <section id="tab-ulasan" class="detail-tab-panel" role="tabpanel" hidden data-tab-panel>
+            <section id="tab-ulasan" class="detail-tab-panel" role="tabpanel" @if($activeTab !== 'tab-ulasan') hidden @endif data-tab-panel>
+                <div class="review-overview-card">
+                    <div class="review-overview-score">
+                        <strong>{{ $reviewsCount > 0 ? number_format($ratingAverage, 1) : '0.0' }}</strong>
+                        <span>dari 5.0</span>
+                    </div>
+                    <div class="review-overview-meta">
+                        <div class="detail-stars" aria-label="Rata-rata rating {{ number_format($ratingAverage, 1) }} dari 5">
+                            @for ($i = 1; $i <= 5; $i++)
+                                <svg class="star-icon {{ $i <= $roundedRating ? 'is-filled' : 'is-empty' }}" viewBox="0 0 20 20" fill="{{ $i <= $roundedRating ? 'currentColor' : 'none' }}" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                                    <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                                </svg>
+                            @endfor
+                        </div>
+                        <p>{{ $reviewsCount > 0 ? "Berdasarkan {$reviewsCount} ulasan pengendara" : 'Belum ada ulasan pengendara di stasiun ini.' }}</p>
+                    </div>
+                </div>
+
+                @auth
+                    <form method="POST" action="{{ route('stations.reviews.store', $station['id']) }}" class="review-composer-card" data-review-form>
+                        @csrf
+                        <h2 class="review-composer-title">Tambah Rating &amp; Ulasan</h2>
+                        <p class="review-composer-sub">Bagikan pengalaman pengisian daya, kebersihan, atap peneduh, atau fasilitas sekitar stasiun.</p>
+
+                        <div class="star-picker-group" data-star-picker>
+                            <span class="star-picker-label">Penilaian Bintang</span>
+                            <div class="star-picker-row" role="radiogroup" aria-label="Pilih rating bintang 1 sampai 5">
+                                @for ($star = 1; $star <= 5; $star++)
+                                    <label class="star-picker-item" data-star-value="{{ $star }}">
+                                        <input type="radio" name="rating" value="{{ $star }}" @checked((int) old('rating', 5) === $star) required>
+                                        <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+                                            <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                                        </svg>
+                                        <span class="sr-only">{{ $star }} Bintang</span>
+                                    </label>
+                                @endfor
+                                <span class="star-picker-score" data-star-picker-label>5 / 5 Bintang</span>
+                            </div>
+                        </div>
+
+                        <div class="field-group">
+                            <label for="review-comment">Ulasan Fasilitas &amp; Pengalaman (Opsional)</label>
+                            <textarea
+                                id="review-comment"
+                                name="comment"
+                                rows="3"
+                                maxlength="1000"
+                                placeholder="Tuliskan catatan tentang keamanan, kebersihan, penerangan, atap peneduh, atau tempat tunggu..."
+                            >{{ old('comment') }}</textarea>
+                        </div>
+
+                        <div class="review-composer-actions">
+                            <button type="submit" class="btn-gradient-pill">Kirim Rating &amp; Ulasan</button>
+                        </div>
+                    </form>
+                @else
+                    <div class="review-guest-prompt">
+                        <p>Masuk ke akun CasIn.id Anda untuk memberikan penilaian bintang (1-5) dan ulasan fasilitas stasiun ini.</p>
+                        <div class="review-guest-actions">
+                            <a href="{{ route('login') }}" class="btn-gradient-pill">Sign In</a>
+                            <a href="{{ route('register') }}" class="btn-outline-pill">Sign Up</a>
+                        </div>
+                    </div>
+                @endauth
+
                 <div class="reviews-list">
-                    @foreach ($station['reviews'] as $review)
-                        <article class="review-card">
+                    @forelse ($station['reviews'] as $review)
+                        <article class="review-card" data-review-card>
                             <div class="review-card-top">
-                                <strong>{{ $review['user'] }}</strong>
+                                <div>
+                                    <strong>{{ $review['user'] }}</strong>
+                                    @if (!empty($review['is_owner']))
+                                        <span class="review-owner-badge">Ulasan Anda</span>
+                                    @endif
+                                </div>
                                 <span>{{ $review['time'] }} &middot; {{ $review['rating'] }}/5</span>
                             </div>
-                            <p>{{ $review['comment'] }}</p>
+                            <div class="review-card-stars" aria-label="Rating {{ $review['rating'] }} dari 5">
+                                @for ($i = 1; $i <= 5; $i++)
+                                    <svg class="star-icon-sm {{ $i <= $review['rating'] ? 'is-filled' : 'is-empty' }}" viewBox="0 0 20 20" fill="{{ $i <= $review['rating'] ? 'currentColor' : 'none' }}" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+                                        <path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.286 3.957a1 1 0 00.95.69h4.162c.969 0 1.371 1.24.588 1.81l-3.368 2.448a1 1 0 00-.364 1.118l1.287 3.957c.3.921-.755 1.688-1.54 1.118l-3.368-2.448a1 1 0 00-1.176 0l-3.368 2.448c-.784.57-1.838-.197-1.539-1.118l1.287-3.957a1 1 0 00-.364-1.118L2.067 9.384c-.783-.57-.38-1.81.588-1.81h4.162a1 1 0 00.95-.69l1.282-3.957z"/>
+                                    </svg>
+                                @endfor
+                            </div>
+                            @if (!empty($review['comment']))
+                                <p>{{ $review['comment'] }}</p>
+                            @endif
+
+                            @if (!empty($review['is_owner']) && !empty($review['id']))
+                                <div class="review-owner-actions">
+                                    <button type="button" class="review-link-btn" data-toggle-review-edit="{{ $review['id'] }}">Edit</button>
+                                    <form method="POST" action="{{ route('stations.reviews.destroy', [$station['id'], $review['id']]) }}" class="inline-form">
+                                        @csrf
+                                        @method('DELETE')
+                                        <button type="submit" class="review-link-btn is-danger">Hapus</button>
+                                    </form>
+                                </div>
+
+                                <form
+                                    method="POST"
+                                    action="{{ route('stations.reviews.update', [$station['id'], $review['id']]) }}"
+                                    class="review-edit-form"
+                                    hidden
+                                    data-review-edit-form="{{ $review['id'] }}"
+                                >
+                                    @csrf
+                                    @method('PUT')
+                                    <div class="review-edit-row">
+                                        <label for="edit-rating-{{ $review['id'] }}">Rating</label>
+                                        <select id="edit-rating-{{ $review['id'] }}" name="rating" required>
+                                            @for ($s = 5; $s >= 1; $s--)
+                                                <option value="{{ $s }}" @selected((int) $review['rating'] === $s)>{{ $s }} Bintang</option>
+                                            @endfor
+                                        </select>
+                                    </div>
+                                    <textarea name="comment" rows="2" maxlength="1000" placeholder="Perbarui ulasan Anda...">{{ $review['comment'] }}</textarea>
+                                    <div class="review-edit-actions">
+                                        <button type="button" class="btn-outline-pill" data-cancel-review-edit="{{ $review['id'] }}">Batal</button>
+                                        <button type="submit" class="btn-gradient-pill">Simpan Ulasan</button>
+                                    </div>
+                                </form>
+                            @endif
                         </article>
-                    @endforeach
+                    @empty
+                        <div class="review-empty-state">
+                            <p>Belum ada ulasan untuk stasiun ini. Jadilah yang pertama memberikan rating dan ulasan.</p>
+                        </div>
+                    @endforelse
                 </div>
             </section>
 
-            <section id="tab-fasilitas" class="detail-tab-panel" role="tabpanel" hidden data-tab-panel>
+            <section id="tab-fasilitas" class="detail-tab-panel" role="tabpanel" @if($activeTab !== 'tab-fasilitas') hidden @endif data-tab-panel>
                 <div class="facilities-meta-box">
                     <div>
                         <span class="meta-label">Jam Operasional</span>
@@ -251,6 +414,23 @@
                         </div>
                     @endforeach
                 </div>
+
+                @if (! empty($recentReports))
+                    <div class="facility-reports-section">
+                        <h2 class="facility-reports-heading">Riwayat Laporan Kondisi Komunitas</h2>
+                        <div class="facilities-list">
+                            @foreach ($recentReports as $rep)
+                                <div class="facility-item">
+                                    <div class="report-history-top">
+                                        <strong>{{ $rep['status_label'] }} ({{ $rep['connector_type'] }})</strong>
+                                        <span class="report-history-time">{{ $rep['reported_at_formatted'] }}</span>
+                                    </div>
+                                    <p>{{ $rep['notes'] }}</p>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+                @endif
             </section>
         </main>
     </div>
